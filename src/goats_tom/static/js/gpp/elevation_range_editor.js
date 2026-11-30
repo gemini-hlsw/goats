@@ -14,7 +14,8 @@ class ElevationRangeEditor {
    * Create an elevation range editor and render it into the container.
    * @param {HTMLElement} parentElement - The parent container to render into.
    * @param {Object} [options]
-   * @param {Object} [options.data] - Elevation range input data (HA or AM).
+   * @param {Object} [options.data] - The elevation range as GPP gives it, with
+   *   either `airMass` or `hourAngle`.
    * @param {boolean} [options.readOnly=false] - Whether inputs are readonly.
    */
   // TODO: Should I change the options input to have defaults?
@@ -28,8 +29,9 @@ class ElevationRangeEditor {
     this.#container = Utils.createElement("div", ["row", "g-3"]);
     parentElement.appendChild(this.#container);
 
-    // Always default to Air Mass unless HA values are present.
-    const mode = data?.hourAngleRange ? "Hour Angle" : "Air Mass";
+    // Air Mass, unless GPP has an hour angle range.
+    const hourAngle = data?.hourAngle;
+    const mode = hourAngle ? "Hour Angle" : "Air Mass";
 
     // Create select for mode.
     this.#select = this.#createSelect(mode);
@@ -40,8 +42,8 @@ class ElevationRangeEditor {
     );
 
     // Create both sets of inputs with fallback to empty strings.
-    const haMin = data?.hourAngleRange?.minHours ?? "";
-    const haMax = data?.hourAngleRange?.maxHours ?? "";
+    const haMin = hourAngle?.minHours ?? "";
+    const haMax = hourAngle?.maxHours ?? "";
     const amMin = data?.airMass?.min ?? "";
     const amMax = data?.airMass?.max ?? "";
 
@@ -172,30 +174,6 @@ class ElevationRangeEditor {
    */
   #toggleField(col, show) {
     col.classList.toggle("d-none", !show);
-  }
-
-  /**
-   * Get the currently selected elevation range values.
-   * @returns {Object} - The elevation range data.
-   */
-  getValues() {
-    const mode = this.#select.value;
-    if (mode === "Hour Angle") {
-      return {
-        hourAngleRange: {
-          minHours: parseFloat(this.#haMinInput.querySelector("input").value),
-          maxHours: parseFloat(this.#haMaxInput.querySelector("input").value),
-        },
-      };
-    }
-    return {
-      elevationRange: {
-        airMass: {
-          min: parseFloat(this.#amMinInput.querySelector("input").value),
-          max: parseFloat(this.#amMaxInput.querySelector("input").value),
-        },
-      },
-    };
   }
 
   /**
