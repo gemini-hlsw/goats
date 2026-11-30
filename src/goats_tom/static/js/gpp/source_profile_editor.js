@@ -291,7 +291,8 @@ class SEDRegistry {
   /**
    * Default renderer for Black Body temperature input.
    * @private
-   * @param {object} data
+   * @param {number|object} data - The temperature in kelvin, as GPP gives it,
+   *   or an empty object for a black body with none yet.
    * @param {boolean} readOnly
    * @returns {HTMLElement}
    */
@@ -307,7 +308,7 @@ class SEDRegistry {
     input.name = inputId;
     input.id = inputId;
     input.min = "0";
-    input.value = data.temperature ?? "10000";
+    input.value = Number.isFinite(data) ? data : "10000";
     input.disabled = readOnly;
     const suffix = Utils.createElement("span", "input-group-text");
     suffix.textContent = "\u00B0K";
