@@ -931,3 +931,315 @@ test("an observation GOATS cannot edit is read-only and cannot be updated", asyn
   expect(window.document.getElementById("prioritySelect").disabled).toBe(true);
   expect(window.document.querySelector(".alert-info")).not.toBeNull();
 });
+
+/**
+ * What GPP says of some filters with the R400: the wavelengths they cover and the
+ * one recommended, which RG780 does not cover. No filter leaves the grating's.
+ */
+const R400_WAVELENGTHS = {
+  "": [360, 1030, 764],
+  GG455: [460, 1030, 764],
+  OG515: [520, 1030, 764],
+  RG610: [610, 1030, 764],
+  CA_T: [780, 933, 860],
+  RG780: [780, 1030, 764],
+};
+
+/** The slits of the R400 in long slit, as GPP labels them. */
+const R400_SLITS = { LONG_SLIT_0_50: '0.50"', LONG_SLIT_1_00: '1.0"' };
+
+/** An option of the observatory, as GPP serves it; MOS ones have no FPU. */
+const configOption = (fpu, filter, grating = "R400_G5310", arm = "gmosNorth") => {
+  const [min, max, optimal] = R400_WAVELENGTHS[filter ?? ""] ?? R400_WAVELENGTHS[""];
+  return {
+    fpuLabel: R400_SLITS[fpu] ?? fpu,
+    filterLabel: filter === "CA_T" ? "CaT" : filter,
+    wavelengthMin: { nanometers: min },
+    wavelengthMax: { nanometers: max },
+    wavelengthOptimal: { nanometers: optimal },
+    [arm]: { fpu, grating, filter },
+  };
+};
+
+/** The options with the R400, in long slit and not, and one with another grating. */
+const configOptions = (grating = "R400_G5310", arm = "gmosNorth") => ({
+  spectroscopy: [
+    configOption("IFU_RED", "R_PRIME", grating, arm),
+    configOption("LONG_SLIT_0_50", null, grating, arm),
+    configOption("LONG_SLIT_0_50", "OG515", grating, arm),
+    configOption("LONG_SLIT_1_00", "OG515", grating, arm),
+    configOption("LONG_SLIT_1_00", "GG455", grating, arm),
+    configOption(null, "Z_PRIME", grating, arm),
+    configOption("NS3", "I_PRIME", grating, arm),
+    configOption("IFU2_SLITS", "CA_T", grating, arm),
+    configOption("LONG_SLIT_1_00", "RG610", "R831", arm),
+  ],
+  imaging: [],
+});
+
+const R400_FILTERS = [
+  { value: "", labelText: "None" },
+  { value: "OG515", labelText: "OG515" },
+  { value: "GG455", labelText: "GG455" },
+];
+
+/** A long slit observation with a filter, or without one. */
+const longSlit = (filter) => ({
+  id: "o-1",
+  priority: "MEDIUM",
+  schedulingConstraints: { tooActivation: "NONE", schedulingMode: "UNCONSTRAINED" },
+  observingMode: {
+    instrument: "GMOS_NORTH",
+    mode: "GMOS_NORTH_LONG_SLIT",
+    gmosNorthLongSlit: { grating: "R400_G5310", filter },
+  },
+});
+
+test.each([
+  ["gmosNorth", "gmosNorthLongSlit", "GMOS_NORTH"],
+  ["gmosSouth", "gmosSouthLongSlit", "GMOS_SOUTH"],
+])("a new %s long slit observation offers only long slit FPUs and their filters", (arm, setup, instrument) => {
+  const GPPModel = buildWindow().eval("GPPModel");
+  const { fieldOptions } = new GPPModel({ api: {} }).buildConfigurationObservation(
+    { configuration: { observingMode: { instrument, [setup]: { grating: "R400" } } } },
+    configOptions("R400", arm),
+  );
+
+  expect(fieldOptions.fpu.map(({ value }) => value)).toEqual(["", "LONG_SLIT_0_50", "LONG_SLIT_1_00"]);
+  expect(fieldOptions.filter).toEqual(R400_FILTERS);
+});
+
+/** The long slit options of the observatory with the R400, every slit with every filter. */
+const R400_LONG_SLIT = [null, "GG455", "CA_T", "RG780"].flatMap((filter) =>
+  ["LONG_SLIT_0_50", "LONG_SLIT_1_00"].map((fpu) => configOption(fpu, filter)),
+);
+
+/** A new long slit observation from an approved R400, as the model builds it. */
+function newLongSlit(window = buildWindow(), spectroscopy = R400_LONG_SLIT) {
+  return new (window.eval("GPPModel"))({ api: {} }).buildConfigurationObservation(
+    {
+      configuration: {
+        observingMode: {
+          instrument: "GMOS_NORTH",
+          mode: "GMOS_NORTH_LONG_SLIT",
+          gmosNorthLongSlit: { grating: "R400_G5310" },
+        },
+      },
+    },
+    { spectroscopy, imaging: [] },
+  );
+}
+
+test("a new long slit observation knows what each filter passes, and the wavelength recommended", () => {
+  const { fieldOptions } = newLongSlit(buildWindow(), configOptions().spectroscopy);
+
+  expect(fieldOptions.filterWavelengths).toEqual({
+    "": { min: 360, max: 1030, recommended: 764 },
+    OG515: { min: 520, max: 1030, recommended: 764 },
+    GG455: { min: 460, max: 1030, recommended: 764 },
+  });
+});
+
+test("a filter has no recommended wavelength when the observatory recommends one it does not pass", () => {
+  const { CA_T, RG780 } = newLongSlit().fieldOptions.filterWavelengths;
+
+  expect(CA_T).toEqual({ min: 780, max: 933, recommended: 860 });
+  expect(RG780.recommended).toBeNull();
+});
+
+test("the FPUs of a new long slit observation are named as GOATS names them, mode included", () => {
+  const { fieldOptions } = newLongSlit();
+
+  expect(fieldOptions.fpu).toEqual([
+    { value: "", labelText: "" },
+    { value: "LONG_SLIT_0_50", labelText: "Longslit 0.50 arcsec" },
+    { value: "LONG_SLIT_1_00", labelText: "Longslit 1.00 arcsec" },
+  ]);
+});
+
+test("a new long slit observation opens with no filter, at the wavelength recommended without one", () => {
+  const { observation } = newLongSlit();
+
+  expect(observation.observingMode.gmosNorthLongSlit).toEqual({
+    grating: "R400_G5310",
+    centralWavelength: { nanometers: 764 },
+  });
+});
+
+/** The form of a new long slit observation, with its FPU and Filter dropdowns. */
+async function renderNewLongSlit() {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const { observation, fieldOptions } = newLongSlit(window);
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    mode: "too",
+    fieldOptions: { ...(await enumFieldOptions(window)), ...fieldOptions },
+  });
+  const byId = (id) => window.document.getElementById(id);
+  return {
+    form,
+    fpu: byId("fpuSelect"),
+    filter: byId("filterSelect"),
+    wavelength: byId("centralWavelengthInput"),
+    dithers: byId("wavelengthDithersInput"),
+  };
+}
+
+/** What a dropdown offers, and what it shows once one is chosen. */
+const offered = (select) => [...select.options].map((option) => option.textContent);
+const shown = (select) => select.selectedOptions[0]?.textContent;
+
+/** Choose an option of a dropdown, as the user does. */
+function pick(select, value) {
+  select.value = value;
+  select.dispatchEvent(new select.ownerDocument.defaultView.Event("change"));
+}
+
+/** Type in a field, as the user does. */
+function typeIn(input, value) {
+  input.value = value;
+  input.dispatchEvent(new input.ownerDocument.defaultView.Event("input"));
+}
+
+const isOutlined = (input) => input.classList.contains("border-danger");
+
+test("the FPU and Filter dropdowns list names only, as Explore does", async () => {
+  const { fpu, filter } = await renderNewLongSlit();
+
+  expect(offered(fpu)).toEqual(["", "Longslit 0.50 arcsec", "Longslit 1.00 arcsec"]);
+  expect(offered(filter)).toEqual(["None", "GG455", "CaT", "RG780"]);
+
+  pick(fpu, "LONG_SLIT_1_00");
+  pick(filter, "CA_T");
+
+  expect([shown(fpu), shown(filter)]).toEqual(["Longslit 1.00 arcsec", "CaT"]);
+});
+
+test("the FPU is asked for until it is chosen", async () => {
+  const { fpu } = await renderNewLongSlit();
+
+  expect(fpu.value).toBe("");
+  expect(isOutlined(fpu)).toBe(true);
+
+  pick(fpu, "LONG_SLIT_0_50");
+
+  expect(isOutlined(fpu)).toBe(false);
+});
+
+test("the FPU and filter chosen are what is sent, no filter as none", async () => {
+  const { form, fpu, filter } = await renderNewLongSlit();
+
+  pick(fpu, "LONG_SLIT_1_00");
+  expect(form.getData().get("filterSelect")).toBe("");
+
+  pick(filter, "CA_T");
+  const data = form.getData();
+  expect(data.get("fpuSelect")).toBe("LONG_SLIT_1_00");
+  expect(data.get("filterSelect")).toBe("CA_T");
+});
+
+test("with no filter, the wavelength is the one recommended without one", async () => {
+  const { filter, wavelength } = await renderNewLongSlit();
+
+  expect(filter.value).toBe("");
+  expect(wavelength.value).toBe("764");
+  expect(isOutlined(wavelength)).toBe(false);
+  expect(wavelength.getAttribute("aria-invalid")).toBe("false");
+});
+
+test("choosing a filter puts in the wavelength recommended with it, with no note", async () => {
+  const { filter, wavelength } = await renderNewLongSlit();
+
+  pick(filter, "CA_T");
+
+  expect(wavelength.value).toBe("860");
+  expect(isOutlined(wavelength)).toBe(false);
+  expect(wavelength.closest("[class*=col-]").querySelector(".form-text")).toBeNull();
+});
+
+test("a filter recommending a wavelength it does not pass leaves it to be answered", async () => {
+  const { filter, wavelength } = await renderNewLongSlit();
+
+  pick(filter, "RG780");
+
+  expect(wavelength.value).toBe("");
+  expect(isOutlined(wavelength)).toBe(true);
+});
+
+test("a typed wavelength stays whatever the filter, outlined while the filter does not pass it", async () => {
+  const { filter, wavelength } = await renderNewLongSlit();
+
+  typeIn(wavelength, "700");
+  expect(isOutlined(wavelength)).toBe(false);
+
+  pick(filter, "CA_T");
+  expect(wavelength.value).toBe("700");
+  expect(isOutlined(wavelength)).toBe(true);
+  expect(wavelength.getAttribute("aria-invalid")).toBe("true");
+
+  pick(filter, "GG455");
+  expect(wavelength.value).toBe("700");
+  expect(isOutlined(wavelength)).toBe(false);
+  expect(wavelength.getAttribute("aria-invalid")).toBe("false");
+});
+
+test("a wavelength typed outside what the filter passes is outlined as it is typed", async () => {
+  const { filter, wavelength } = await renderNewLongSlit();
+  pick(filter, "CA_T");
+
+  typeIn(wavelength, "950");
+  expect(isOutlined(wavelength)).toBe(true);
+
+  typeIn(wavelength, "900");
+  expect(isOutlined(wavelength)).toBe(false);
+});
+
+test("a wavelength the user cleared is put in again by the next filter", async () => {
+  const { filter, wavelength } = await renderNewLongSlit();
+
+  typeIn(wavelength, "700");
+  typeIn(wavelength, "");
+  pick(filter, "CA_T");
+
+  expect(wavelength.value).toBe("860");
+  expect(isOutlined(wavelength)).toBe(false);
+});
+
+test("a new long slit observation shows the λ dithers GPP takes by default, without sending them", async () => {
+  const { form, dithers } = await renderNewLongSlit();
+
+  expect(dithers.value).toBe("");
+  expect(dithers.placeholder).toBe("0.0, 8.0, -8.0");
+  expect(form.getData().get("wavelengthDithersInput")).toBe("");
+});
+
+test.each([
+  ["R400_G5310", "gmosNorth", "gmosNorthLongSlit", "GMOS_NORTH", [0, 8, -8]],
+  ["B1200_G5321", "gmosSouth", "gmosSouthLongSlit", "GMOS_SOUTH", [0, 5, -5]],
+  ["R150_G5326", "gmosSouth", "gmosSouthLongSlit", "GMOS_SOUTH", [0, 20, -20]],
+])("the λ dithers GPP takes by default with the %s", (grating, arm, setup, instrument, expected) => {
+  const GPPModel = buildWindow().eval("GPPModel");
+  const { fieldOptions } = new GPPModel({ api: {} }).buildConfigurationObservation(
+    { configuration: { observingMode: { instrument, [setup]: { grating } } } },
+    configOptions(grating, arm),
+  );
+
+  expect(fieldOptions.defaultWavelengthDithers).toEqual(expected);
+});
+
+test("an existing observation keeps its FPU and Filter fields as they are", async () => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: longSlit("OG515"),
+    fieldOptions: await enumFieldOptions(window),
+  });
+  const { document } = window;
+  const filter = document.getElementById("filterSelect");
+
+  expect(document.getElementById("centralWavelengthInput").hasAttribute("aria-invalid")).toBe(false);
+  expect(document.getElementById("wavelengthDithersInput").placeholder).toBe("");
+  // As approved: GOATS does not change the filter of an existing observation.
+  expect(filter.disabled).toBe(true);
+});

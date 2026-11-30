@@ -407,7 +407,9 @@ class GPPModel {
    * @param {!Object} configurationRequest - Approved configuration request.
    * @param {{spectroscopy: !Array<Object>, imaging: !Array<Object>}} configOptions
    *     Options the instrument supports.
-   * @returns {{observation: !Object, fieldOptions: !Object}}
+   * @returns {{observation: !Object, fieldOptions: !Object}} In long slit, the
+   *     field options also carry `filterWavelengths`, by filter ("" for none),
+   *     and `defaultWavelengthDithers`.
    */
   buildConfigurationObservation(configurationRequest, configOptions) {
     const configuration = configurationRequest?.configuration ?? {};
@@ -423,15 +425,40 @@ class GPPModel {
 
       // An option carries the arm it belongs to, and only one of the two.
       const arm = (option) => option.gmosNorth ?? option.gmosSouth;
+      // The observatory offers the grating for IFU, MOS and nod and shuffle
+      // too, with FPUs GPP refuses in long slit and filters of their own.
       const matching = (configOptions?.spectroscopy ?? []).filter(
-        (o) => arm(o)?.grating === grating,
+        (o) => arm(o)?.grating === grating && arm(o).fpu?.startsWith("LONG_SLIT_"),
       );
+      // What each filter passes, the same through every slit, and the central
+      // wavelength the observatory recommends with it, when the filter passes it.
+      const filterWavelengths = {};
+      for (const o of matching) {
+        const [min, max, optimal] = [
+          o.wavelengthMin,
+          o.wavelengthMax,
+          o.wavelengthOptimal,
+        ].map((wavelength) => Number(wavelength.nanometers));
+        filterWavelengths[arm(o).filter ?? ""] = {
+          min,
+          max,
+          recommended: optimal >= min && optimal <= max ? optimal : null,
+        };
+      }
+      // The form opens with no filter, at the wavelength the observatory
+      // recommends without one.
       observingMode[key] = {
         grating,
         centralWavelength: {
-          nanometers: matching[0]?.wavelengthOptimal?.nanometers ?? null,
+          nanometers: filterWavelengths[""]?.recommended ?? null,
         },
       };
+      // Named as GOATS names the FPUs elsewhere, the mode included, as other
+      // modes will offer FPUs of their own.
+      const fpuNames =
+        key === "gmosNorthLongSlit"
+          ? Lookups.gmosNorthBuiltinFpu
+          : Lookups.gmosSouthBuiltinFpu;
       // Left unset on purpose: the slit width is the user's call, and an
       // approved configuration does not fix it. The blank option says so
       // without wording: the field is outlined until it is answered.
@@ -440,7 +467,7 @@ class GPPModel {
         ...GPPModel.#uniqueOptions(
           matching.map((o) => ({
             value: arm(o)?.fpu,
-            labelText: o.fpuLabel,
+            labelText: fpuNames[arm(o)?.fpu] ?? o.fpuLabel,
           })),
         ),
       ];
@@ -453,6 +480,10 @@ class GPPModel {
           })),
         ),
       ];
+      fieldOptions.filterWavelengths = filterWavelengths;
+      // What GPP dithers by when none is given, which depends on the grating alone.
+      const dither = Lookups.gmosDefaultWavelengthDither[grating.split("_")[0]];
+      if (dither != null) fieldOptions.defaultWavelengthDithers = [0, dither, -dither];
     }
 
     // Imaging: the configuration fixes the filters themselves.
