@@ -932,6 +932,26 @@ test("an observation GOATS cannot edit is read-only and cannot be updated", asyn
   expect(window.document.querySelector(".alert-info")).not.toBeNull();
 });
 
+test.each([
+  ["an air mass", { airMass: { min: 1.2, max: 1.8 }, hourAngle: null }, "Air Mass", "1.2", "1.8", "", ""],
+  ["an hour angle", { airMass: null, hourAngle: { minHours: -2, maxHours: 2.5 } }, "Hour Angle", "", "", "-2", "2.5"],
+])("an observation with %s range shows it, and sends it untouched", async (_, elevationRange, mode, amMin, amMax, haMin, haMax) => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: { priority: "MEDIUM", constraintSet: { elevationRange } },
+    fieldOptions: await enumFieldOptions(window),
+  });
+  const data = form.getData();
+  const shown = (id) => !window.document.getElementById(id).closest(".d-none");
+
+  expect(data.get("elevationRangeSelect")).toBe(mode);
+  expect([data.get("airMassMinimumInput"), data.get("airMassMaximumInput")]).toEqual([amMin, amMax]);
+  expect([data.get("haMinimumInput"), data.get("haMaximumInput")]).toEqual([haMin, haMax]);
+  expect(shown("haMinimumInput")).toBe(mode === "Hour Angle");
+  expect(shown("airMassMinimumInput")).toBe(mode === "Air Mass");
+});
+
 /**
  * What GPP says of some filters with the R400: the wavelengths they cover and the
  * one recommended, which RG780 does not cover. No filter leaves the grating's.
