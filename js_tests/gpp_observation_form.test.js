@@ -1243,3 +1243,28 @@ test("an existing observation keeps its FPU and Filter fields as they are", asyn
   // As approved: GOATS does not change the filter of an existing observation.
   expect(filter.disabled).toBe(true);
 });
+
+test("an existing observation shows and sends the black body temperature GPP has", async () => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: {
+      ...longSlit("OG515"),
+      targetEnvironment: {
+        firstScienceTarget: {
+          sourceProfile: { point: { bandNormalized: { sed: { blackBodyTempK: 6000 } } } },
+        },
+      },
+    },
+    fieldOptions: await enumFieldOptions(window),
+  });
+
+  expect(window.document.getElementById("sedBlackBodyTempK").value).toBe("6000");
+  expect(form.getData().get("sedBlackBodyTempK")).toBe("6000");
+});
+
+test("a new observation opens its black body at the temperature suggested", async () => {
+  const { form } = await renderNewLongSlit();
+
+  expect(form.getData().get("sedBlackBodyTempK")).toBe("10000");
+});
