@@ -147,6 +147,20 @@ class Lookups {
     GMOS_NORTH: "GMOS North",
   };
 
+  /**
+   * The λ dither GPP takes by default with each GMOS grating, in nm, the same in
+   * both sites: it dithers by 0, +this and -this to fill the gaps between the
+   * detector's chips (lucuma-odb, `defaultWavelengthDithersNorth` and `South`).
+   */
+  static gmosDefaultWavelengthDither = {
+    B1200: 5,
+    R831: 5,
+    R600: 5,
+    R400: 8,
+    B480: 8,
+    R150: 20,
+  };
+
   /** Short names, as Explore shows them in its configuration tables. */
   static instrumentShortName = {
     GMOS_SOUTH: "GMOS-S",

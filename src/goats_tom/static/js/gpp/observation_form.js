@@ -33,7 +33,10 @@ class ObservationForm {
    *   by override fields to display the target's value when locked.
    * @param {Object=} options.fieldOptions - Choices for the fields declaring
    *   `optionsFrom`, keyed by that name. Used when creating an observation from
-   *   an approved configuration, where the instrument options come from GPP.
+   *   an approved configuration, where the instrument options come from GPP, and
+   *   where `filterWavelengths` gives, by filter, the wavelengths it passes and
+   *   the one recommended, and `defaultWavelengthDithers` the λ dithers GPP
+   *   takes when none is given.
    */
   constructor(
     parentElement,
@@ -182,6 +185,8 @@ class ObservationForm {
     const allFields = this.#getMergedFields(observation);
     this.#appendFields(form, allFields, observation);
     this.#bindSchedulingMode();
+    this.#bindCentralWavelength();
+    this.#showDefaultWavelengthDithers();
 
     this.#openIncompleteSections();
 
@@ -242,6 +247,61 @@ class ObservationForm {
     };
     activation.addEventListener("change", sync);
     sync();
+  }
+
+  /**
+   * Choosing a filter for a new long slit observation puts in the central
+   * wavelength the observatory recommends with it, or leaves the field to be
+   * answered when it recommends none the filter passes. A wavelength the user
+   * typed stays. The field is outlined, without stopping anybody, when the filter
+   * does not pass the wavelength.
+   * @private
+   */
+  #bindCentralWavelength() {
+    const wavelengths = this.#fieldOptions.filterWavelengths;
+    const filter = this.#form.querySelector("#filterSelect");
+    const input = this.#form.querySelector("#centralWavelengthInput");
+    if (!wavelengths || !filter || !input) return;
+
+    // Whether the wavelength is one the user typed, rather than one put in.
+    let typed = false;
+
+    // Outline the wavelength when the filter does not pass it, with no note under
+    // it, as the form's other fields. Missing is the form's to outline.
+    const check = () => {
+      const passes = wavelengths[filter.value];
+      const value = input.value.trim();
+      const outside =
+        value !== "" &&
+        passes != null &&
+        !(Number(value) >= passes.min && Number(value) <= passes.max);
+      input.setAttribute("aria-invalid", String(outside));
+      if (outside) input.classList.add("border-danger");
+      else Utils.recheckRequired(input);
+    };
+
+    filter.addEventListener("change", () => {
+      const passes = wavelengths[filter.value];
+      if (passes && !typed) input.value = passes.recommended ?? "";
+      check();
+    });
+    input.addEventListener("input", () => {
+      typed = input.value.trim() !== "";
+      check();
+    });
+    check();
+  }
+
+  /**
+   * Show the λ dithers GPP takes when none is given, as the field's placeholder:
+   * they are GPP's to apply, so they are not sent.
+   * @private
+   */
+  #showDefaultWavelengthDithers() {
+    const dithers = this.#fieldOptions.defaultWavelengthDithers;
+    const input = this.#form.querySelector("#wavelengthDithersInput");
+    if (!dithers?.length || !input) return;
+    input.placeholder = dithers.map((nanometers) => nanometers.toFixed(1)).join(", ");
   }
 
   /**
