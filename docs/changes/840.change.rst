@@ -1,0 +1,1 @@
+Improved the GMOS long slit ToO form with updated FPU and filter options, recommended wavelength, and default dithers
