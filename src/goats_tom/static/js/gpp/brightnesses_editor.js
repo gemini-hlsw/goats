@@ -155,8 +155,10 @@ class BrightnessesEditor {
     const bandSelect = this.#createSelect(
       `brightnessBandSelect${uniqueId}`,
       this.#bands,
-      band
+      band,
+      Lookups.brightnessBand
     );
+    bandSelect.setAttribute("aria-label", "Band");
 
     const valueInput = Utils.createElement("input", "form-control");
     valueInput.type = "number";
@@ -171,8 +173,10 @@ class BrightnessesEditor {
     const unitSelect = this.#createSelect(
       `brightnessUnitsSelect${uniqueId}`,
       this.#units,
-      units
+      units,
+      Lookups.brightnessUnits
     );
+    unitSelect.setAttribute("aria-label", "Units");
 
     const removeBtn = Utils.createElement("button", ["btn", "btn-danger"]);
     removeBtn.type = "button";
@@ -202,9 +206,11 @@ class BrightnessesEditor {
    * @param {string} id - Element ID.
    * @param {string[]} options - Option values.
    * @param {string} selectedValue - Value to select by default.
+   * @param {Object<string, string>=} labels - What each value is shown as; a
+   *     value with no label shows as it is.
    * @returns {HTMLSelectElement}
    */
-  #createSelect(id, options, selectedValue = "") {
+  #createSelect(id, options, selectedValue = "", labels = {}) {
     const select = Utils.createElement("select", "form-select");
     select.name = id;
     select.id = id;
@@ -212,7 +218,7 @@ class BrightnessesEditor {
     options.forEach((opt) => {
       const optionEl = Utils.createElement("option");
       optionEl.value = opt;
-      optionEl.textContent = opt;
+      optionEl.textContent = labels[opt] ?? opt;
       if (opt === selectedValue) {
         optionEl.selected = true;
       }

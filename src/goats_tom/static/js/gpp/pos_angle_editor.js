@@ -158,7 +158,7 @@ class PosAngleEditor {
   }) {
     const col = Utils.createElement("div", ["col-md-6"]);
 
-    const label = Utils.createElement("label", ["form-label"]);
+    const label = Utils.createElement("label", ["form-label", "mb-1"]);
     label.htmlFor = id;
     label.innerHTML = labelText;
     col.append(label);

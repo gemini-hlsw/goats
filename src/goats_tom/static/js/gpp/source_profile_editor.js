@@ -101,7 +101,7 @@ class SourceProfileEditor {
   #createProfileSelect(selected = "point") {
     this.#logDebug(`Creating profile select. Selected: ${selected}`);
     const col = Utils.createElement("div", "col-md-6");
-    const label = Utils.createElement("label", "form-label");
+    const label = Utils.createElement("label", ["form-label", "mb-1"]);
     label.textContent = "Profile";
     const profileId = "sedProfileTypeSelect";
     label.htmlFor = profileId;
@@ -130,7 +130,7 @@ class SourceProfileEditor {
   #createSedSelect(selected = "") {
     this.#logDebug(`Creating SED select. Selected: ${selected}`);
     const col = Utils.createElement("div", "col-md-6");
-    const label = Utils.createElement("label", "form-label");
+    const label = Utils.createElement("label", ["form-label", "mb-1"]);
     label.textContent = "SED";
     const sedId = "sedTypeSelect";
     label.htmlFor = sedId;
@@ -298,7 +298,7 @@ class SEDRegistry {
    */
   #renderBlackBodyTempK(data = {}, readOnly = false) {
     const col = Utils.createElement("div", "col-md-6");
-    const label = Utils.createElement("label", "form-label");
+    const label = Utils.createElement("label", ["form-label", "mb-1"]);
     label.textContent = "Temperature";
     const inputId = "sedBlackBodyTempK";
     label.htmlFor = inputId;
@@ -311,7 +311,7 @@ class SEDRegistry {
     input.value = Number.isFinite(data) ? data : "10000";
     input.disabled = readOnly;
     const suffix = Utils.createElement("span", "input-group-text");
-    suffix.textContent = "\u00B0K";
+    suffix.textContent = "K";
     inputGroup.append(input, suffix);
     col.append(label, inputGroup);
     return col;

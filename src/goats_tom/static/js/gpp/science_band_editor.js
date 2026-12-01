@@ -1,17 +1,17 @@
 /**
- * Convert "BAND1" -> "BAND-1" for display purposes.
+ * Convert "BAND1" -> "Band-1" for display purposes, as Explore shows it.
  *
  * @param {string} band
  * @returns {string}
  */
 function normalizeBandLabel(band) {
-  return String(band ?? "").trim().replace(/^BAND(\d+)$/, "BAND-$1");
+  return String(band ?? "").trim().replace(/^BAND(\d+)$/, "Band-$1");
 }
 /**
  * ScienceBandEditor
  *
  * Renders a Bootstrap-styled dropdown that behaves like a single-select.
- * The menu shows "BAND-x" on the left and remaining time on the right.
+ * The menu shows "Band-x" on the left and remaining time on the right.
  *
  * Expected input shape:
  *   data = [bandSelected, bandOptions, timeCharge]
@@ -62,7 +62,7 @@ class ScienceBandEditor {
   #render() {
     const fieldId = "scienceBand";
     // Label
-    const label = Utils.createElement("label", "form-label");
+    const label = Utils.createElement("label", ["form-label", "mb-1"]);
     label.textContent = "Science Band";
     label.setAttribute("for", fieldId);
     this.#parentElement.appendChild(label);
