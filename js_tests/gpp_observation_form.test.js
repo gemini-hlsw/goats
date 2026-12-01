@@ -436,6 +436,50 @@ test("only GMOS long slit configurations are offered for a ToO, for now", async 
   expect(model.tooConfigurationsList.map((c) => c.id)).toEqual(["north", "south"]);
 });
 
+test("a program picked while another's observations are on their way lists its own alone", async () => {
+  const window = buildWindow();
+  const requests = [];
+  const api = {
+    get: (url) =>
+      url.includes("program_id=")
+        ? new Promise((resolve) => requests.push({ url, resolve }))
+        : Promise.resolve({ matches: [{ id: "p-1" }, { id: "p-2" }] }),
+  };
+  const model = new (window.eval("GPPModel"))({ api });
+  await model.fetchPrograms();
+  const renders = [];
+  const callbacks = {};
+  const view = {
+    bindCallback: (name, handler) => (callbacks[name] = handler),
+    render: (command, parameter) => renders.push([command, parameter]),
+  };
+  new (window.eval("GPPController"))(model, view, {});
+  // GPP answers the program's request of that kind, with that program's observations.
+  const answer = async (kind, program) => {
+    const request = requests.find(({ url }) => url.includes(kind) && url.includes(`=${program}`));
+    request.resolve(
+      kind === "observations"
+        ? { matches: { results: [{ id: `o-${program}` }] } }
+        : { matches: [] },
+    );
+    await new Promise((resolve) => setTimeout(resolve));
+  };
+
+  callbacks.selectProgram({ programId: "p-1" });
+  callbacks.selectProgram({ programId: "p-2" });
+  // The program picked last answers first, the one before it later.
+  await answer("observations", "p-2");
+  await answer("configuration-requests", "p-2");
+  await answer("observations", "p-1");
+  await answer("configuration-requests", "p-1");
+
+  const listed = renders.filter(([name]) => name === "updateNormalObservations");
+  expect(listed.map(([, { observations }]) => observations.map(({ id }) => id))).toEqual([
+    ["o-p-2"],
+  ]);
+  expect(model.normalObservationsList.map(({ id }) => id)).toEqual(["o-p-2"]);
+});
+
 test("the observations select lists observations, then calibrations, and no ToO preparations", () => {
   const { window, panel } = panelWithConfiguration();
   const observations = window.document.getElementById("normalObservationSelect");
