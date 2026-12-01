@@ -408,8 +408,7 @@ class GPPModel {
    * @param {{spectroscopy: !Array<Object>, imaging: !Array<Object>}} configOptions
    *     Options the instrument supports.
    * @returns {{observation: !Object, fieldOptions: !Object}} In long slit, the
-   *     field options also carry `filterWavelengths`, by filter ("" for none),
-   *     and `defaultWavelengthDithers`.
+   *     field options are those of `longSlitFieldOptions`.
    */
   buildConfigurationObservation(configurationRequest, configOptions) {
     const configuration = configurationRequest?.configuration ?? {};
@@ -423,73 +422,20 @@ class GPPModel {
       const grating = mode[key]?.grating;
       if (!grating) continue;
 
-      // An option carries the arm it belongs to, and only one of the two.
-      const arm = (option) => option.gmosNorth ?? option.gmosSouth;
-      // The observatory offers the grating for IFU, MOS and nod and shuffle
-      // too, with FPUs GPP refuses in long slit and filters of their own.
-      const matching = (configOptions?.spectroscopy ?? []).filter(
-        (o) => arm(o)?.grating === grating && arm(o).fpu?.startsWith("LONG_SLIT_"),
-      );
-      // What each filter passes, the same through every slit, and the central
-      // wavelength the observatory recommends with it, when the filter passes it.
-      const filterWavelengths = {};
-      for (const o of matching) {
-        const [min, max, optimal] = [
-          o.wavelengthMin,
-          o.wavelengthMax,
-          o.wavelengthOptimal,
-        ].map((wavelength) => Number(wavelength.nanometers));
-        filterWavelengths[arm(o).filter ?? ""] = {
-          min,
-          max,
-          recommended: optimal >= min && optimal <= max ? optimal : null,
-        };
-      }
+      const options = this.longSlitFieldOptions(key, grating, configOptions);
       // The form opens with no filter, at the wavelength the observatory
       // recommends without one.
       observingMode[key] = {
         grating,
         centralWavelength: {
-          nanometers: filterWavelengths[""]?.recommended ?? null,
+          nanometers: options.filterWavelengths[""]?.recommended ?? null,
         },
       };
-      // Named as GOATS names the FPUs elsewhere, the mode included, as other
-      // modes will offer FPUs of their own.
-      const fpuNames =
-        key === "gmosNorthLongSlit"
-          ? Lookups.gmosNorthBuiltinFpu
-          : Lookups.gmosSouthBuiltinFpu;
+      Object.assign(fieldOptions, options);
       // Left unset on purpose: the slit width is the user's call, and an
       // approved configuration does not fix it. The blank option says so
       // without wording: the field is outlined until it is answered.
-      fieldOptions.fpu = [
-        { value: "", labelText: "" },
-        ...GPPModel.#uniqueOptions(
-          matching.map((o) => ({
-            value: arm(o)?.fpu,
-            labelText: fpuNames[arm(o)?.fpu] ?? o.fpuLabel,
-          })),
-        ),
-      ];
-      fieldOptions.filter = [
-        { value: "", labelText: "None" },
-        ...GPPModel.#uniqueOptions(
-          matching.map((o) => ({
-            value: arm(o)?.filter,
-            labelText: o.filterLabel,
-          })),
-        ),
-      ];
-      fieldOptions.filterWavelengths = filterWavelengths;
-      // The resolution each slit gives with the grating, as GPP rates it.
-      fieldOptions.fpuResolutions = Object.fromEntries(
-        matching
-          .filter((o) => o.resolution != null)
-          .map((o) => [arm(o).fpu, o.resolution]),
-      );
-      // What GPP dithers by when none is given, which depends on the grating alone.
-      const dither = Lookups.gmosDefaultWavelengthDither[grating.split("_")[0]];
-      if (dither != null) fieldOptions.defaultWavelengthDithers = [0, dither, -dither];
+      fieldOptions.fpu = [{ value: "", labelText: "" }, ...options.fpu];
     }
 
     // Imaging: the configuration fixes the filters themselves.
@@ -538,6 +484,78 @@ class GPPModel {
       },
       fieldOptions,
     };
+  }
+
+  /**
+   * What a GMOS long slit observation with a grating can be given, as the
+   * observatory offers it: the FPUs and filters that go with the grating in long
+   * slit, what each filter passes and the wavelength recommended with it, the
+   * resolution of each slit, and the λ dithers GPP takes by default.
+   *
+   * @param {string} key - "gmosNorthLongSlit" or "gmosSouthLongSlit".
+   * @param {string} grating
+   * @param {{spectroscopy: !Array<Object>}} configOptions - Options the
+   *     instrument supports.
+   * @returns {!Object} Field options for `fpu` and `filter`, with
+   *     `filterWavelengths` by filter ("" for none), `fpuResolutions` by FPU and
+   *     `defaultWavelengthDithers`.
+   */
+  longSlitFieldOptions(key, grating, configOptions) {
+    // An option carries the arm it belongs to, and only one of the two.
+    const arm = (option) => option.gmosNorth ?? option.gmosSouth;
+    // The observatory offers the grating for IFU, MOS and nod and shuffle
+    // too, with FPUs GPP refuses in long slit and filters of their own.
+    const matching = (configOptions?.spectroscopy ?? []).filter(
+      (o) => arm(o)?.grating === grating && arm(o).fpu?.startsWith("LONG_SLIT_"),
+    );
+    // What each filter passes, the same through every slit, and the central
+    // wavelength the observatory recommends with it, when the filter passes it.
+    const filterWavelengths = {};
+    for (const o of matching) {
+      const [min, max, optimal] = [
+        o.wavelengthMin,
+        o.wavelengthMax,
+        o.wavelengthOptimal,
+      ].map((wavelength) => Number(wavelength.nanometers));
+      filterWavelengths[arm(o).filter ?? ""] = {
+        min,
+        max,
+        recommended: optimal >= min && optimal <= max ? optimal : null,
+      };
+    }
+    // Named as GOATS names the FPUs elsewhere, the mode included, as other
+    // modes will offer FPUs of their own.
+    const fpuNames =
+      key === "gmosNorthLongSlit"
+        ? Lookups.gmosNorthBuiltinFpu
+        : Lookups.gmosSouthBuiltinFpu;
+    const options = {
+      fpu: GPPModel.#uniqueOptions(
+        matching.map((o) => ({
+          value: arm(o).fpu,
+          labelText: fpuNames[arm(o).fpu] ?? o.fpuLabel,
+        })),
+      ),
+      // "None" is the field's own empty option. Left out here, a list GPP did
+      // not give falls back to every filter, as the FPUs do.
+      filter: GPPModel.#uniqueOptions(
+        matching.map((o) => ({
+          value: arm(o).filter,
+          labelText: o.filterLabel,
+        })),
+      ),
+      filterWavelengths,
+      // The resolution each slit gives with the grating, as GPP rates it.
+      fpuResolutions: Object.fromEntries(
+        matching
+          .filter((o) => o.resolution != null)
+          .map((o) => [arm(o).fpu, o.resolution]),
+      ),
+    };
+    // What GPP dithers by when none is given, which depends on the grating alone.
+    const dither = Lookups.gmosDefaultWavelengthDither[grating.split("_")[0]];
+    if (dither != null) options.defaultWavelengthDithers = [0, dither, -dither];
+    return options;
   }
 
   /**
@@ -803,16 +821,17 @@ class GPPView {
   /**
    * Show that the form is being put together, since the configuration options
    * are fetched from GPP before it can be rendered.
+   * @param {string} [message] - What is loading.
    * @private
    */
-  #showObservationFormLoading() {
+  #showObservationFormLoading(message = "Loading the approved configuration...") {
     this.#form = null;
     this.#formContainer.innerHTML = `
       <div class="d-flex justify-content-center align-items-center gap-2 py-5 my-3 text-body-secondary">
         <div class="spinner-border" role="status">
           <span class="visually-hidden">Loading...</span>
         </div>
-        <span class="fst-italic">Loading the approved configuration...</span>
+        <span class="fst-italic">${message}</span>
       </div>
     `;
   }
@@ -949,7 +968,7 @@ class GPPView {
         this.#clearObservationForm();
         break;
       case "observationFormLoading":
-        this.#showObservationFormLoading();
+        this.#showObservationFormLoading(parameter);
         break;
       case "getFormData":
         return this.#getFormData();
@@ -1010,6 +1029,8 @@ class GPPController {
   #options;
   #model;
   #view;
+  /** The observation or ToO configuration last picked, whose form is on its way. */
+  #formFor = null;
   #modal;
   #toast;
 
@@ -1685,6 +1706,8 @@ class GPPController {
    */
   async #resetAndUpdateObservations(programId, { keepForm = false } = {}) {
     const selection = keepForm ? this.#view.render("getSelection") : null;
+    // A form still on its way belongs to what is no longer selected.
+    if (!keepForm) this.#formFor = null;
     this.#view.render("disableObservationButtons");
 
     // Reset the observation lists.
@@ -1798,13 +1821,28 @@ class GPPController {
     await this.#resetAndUpdateObservations(programId);
   }
 
-  #selectNormalObservation(observationId) {
+  async #selectNormalObservation(observationId) {
+    this.#formFor = observationId;
     this.#view.render("clearObservationForm");
     const observation = this.#model.getNormalObservation(observationId);
-    this.#view.render("updateNormalObservation", {
-      observation,
-      fieldOptions: this.#model.enumFieldOptions(),
-    });
+    const fieldOptions = this.#model.enumFieldOptions();
+
+    // A long slit observation offers what the observatory offers with its
+    // grating, as a new one does, so the options come from GPP first.
+    const modes = observation?.observingMode ?? {};
+    const key = ["gmosNorthLongSlit", "gmosSouthLongSlit"].find((k) => modes[k]?.grating);
+    if (key) {
+      this.#view.render("observationFormLoading", "Loading the observation...");
+      const configOptions = await this.#model.fetchConfigOptions(modes.instrument);
+      // Something else was picked while these options were on their way.
+      if (this.#formFor !== observationId) return;
+      Object.assign(
+        fieldOptions,
+        this.#model.longSlitFieldOptions(key, modes[key].grating, configOptions),
+      );
+    }
+
+    this.#view.render("updateNormalObservation", { observation, fieldOptions });
   }
 
   /**
@@ -1815,6 +1853,7 @@ class GPPController {
    * @private
    */
   async #selectTooConfiguration(configurationId) {
+    this.#formFor = configurationId;
     const configurationRequest = this.#model.getTooConfiguration(configurationId);
     const instrument =
       configurationRequest?.configuration?.observingMode?.instrument;
@@ -1824,6 +1863,8 @@ class GPPController {
     this.#view.render("disableTooButtons");
     try {
       const configOptions = await this.#model.fetchConfigOptions(instrument);
+      // Something else was picked while these options were on their way.
+      if (this.#formFor !== configurationId) return;
       const { observation, fieldOptions } = this.#model.buildConfigurationObservation(
         configurationRequest,
         configOptions,
@@ -1834,7 +1875,8 @@ class GPPController {
         fieldOptions: { ...this.#model.enumFieldOptions(), ...fieldOptions },
       });
     } finally {
-      this.#view.render("enableTooButtons");
+      // What was picked instead set the buttons for itself.
+      if (this.#formFor === configurationId) this.#view.render("enableTooButtons");
     }
   }
 }

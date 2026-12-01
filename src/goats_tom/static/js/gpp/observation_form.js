@@ -34,11 +34,10 @@ class ObservationForm {
    * @param {Object=} options.target - Selected target info ({name, ra, dec}) used
    *   by override fields to display the target's value when locked.
    * @param {Object=} options.fieldOptions - Choices for the fields declaring
-   *   `optionsFrom`, keyed by that name. Used when creating an observation from
-   *   an approved configuration, where the instrument options come from GPP, and
-   *   where `filterWavelengths` gives, by filter, the wavelengths it passes and
-   *   the one recommended, and `defaultWavelengthDithers` the λ dithers GPP
-   *   takes when none is given.
+   *   `optionsFrom`, keyed by that name. In long slit, new or existing, the
+   *   instrument options come from GPP, and `filterWavelengths` gives, by
+   *   filter, the wavelengths it passes and the one recommended, and
+   *   `defaultWavelengthDithers` the λ dithers GPP takes when none is given.
    */
   constructor(
     parentElement,
@@ -266,8 +265,8 @@ class ObservationForm {
    * Choosing a filter for a new long slit observation puts in the central
    * wavelength the observatory recommends with it, or leaves the field to be
    * answered when it recommends none the filter passes. A wavelength the user
-   * typed stays. The field is outlined, without stopping anybody, when the filter
-   * does not pass the wavelength.
+   * typed stays, as does an existing observation's. The field is outlined,
+   * without stopping anybody, when the filter does not pass the wavelength.
    * @private
    */
   #bindCentralWavelength() {
@@ -276,8 +275,10 @@ class ObservationForm {
     const input = this.#form.querySelector("#centralWavelengthInput");
     if (!wavelengths || !filter || !input) return;
 
-    // Whether the wavelength is one the user typed, rather than one put in.
-    let typed = false;
+    // Whether the wavelength is the user's own rather than one put in: an
+    // existing observation's is, so another filter does not move it, and only
+    // outlines it when the filter does not pass it.
+    let typed = this.#mode === "normal";
 
     // Outline the wavelength when the filter does not pass it, with no note under
     // it, as the form's other fields. Missing is the form's to outline.
@@ -318,9 +319,9 @@ class ObservationForm {
   }
 
   /**
-   * In a new long slit observation, list each filter with what it passes and
-   * each slit with the resolution it gives, once their dropdowns are opened; the
-   * one chosen shows by its name alone.
+   * In a long slit observation, list each filter with what it passes and each
+   * slit with the resolution it gives, once their dropdowns are opened; the one
+   * chosen shows by its name alone.
    * @private
    */
   #showOptionFigures() {
@@ -385,12 +386,12 @@ class ObservationForm {
   }
 
   /**
-   * Draw, under the wavelengths of a new long slit observation, where the
+   * Draw, under the wavelengths of a long slit observation, where the
    * spectrum falls on GMOS' three CCDs at each λ dither, over what the filter
    * passes: grey where the filter blocks it, hatched above twice the filter's
    * cut-on, where the second order falls on the first. Redrawn as the filter,
    * the wavelengths or the dithers change.
-   * @param {?Object} observation - The observation being created.
+   * @param {?Object} observation
    * @private
    */
   #showCoverage(observation) {
@@ -780,9 +781,9 @@ class ObservationForm {
       if (meta.lookup) value = meta.lookup[raw] ?? raw ?? "";
       if (meta.formatter) value = value == null ? "" : meta.formatter(value);
 
-      // Fields whose choices GPP decides, such as the FPUs that go with an
-      // approved disperser. An empty list means they never arrived, so the
-      // form falls back to the choices it ships with.
+      // Fields whose choices GPP decides, such as the FPUs that go with the
+      // grating. An empty list means they never arrived, so the form falls back
+      // to the choices it ships with.
       const given = [meta.optionsFrom ?? []]
         .flat()
         .map((name) => this.#fieldOptions[name])
@@ -1037,8 +1038,10 @@ class ObservationForm {
     control.id = elementId;
     control.name = elementId;
     control.disabled = isReadOnly;
-    // The state as read, to tell on saving whether the user changed it.
-    if (elementId === "workflowStateSelect") control.dataset.read = value ?? "";
+    // The value as read, to tell on saving whether the user changed it.
+    if (["workflowStateSelect", "filterSelect", "fpuSelect"].includes(elementId)) {
+      control.dataset.read = value ?? "";
+    }
 
     // Ask for what has to be answered, but never for what cannot be typed.
     if (isRequired && !isReadOnly) {
@@ -1206,6 +1209,13 @@ class ObservationForm {
     const state = this.#form.querySelector("#workflowStateSelect");
     if (this.#mode === "normal" && state && state.value === state.dataset.read) {
       formData.delete("workflowStateSelect");
+    }
+
+    // The filter and the FPU likewise, in either form: an existing observation
+    // keeps its own, and a new one has no filter until one is chosen.
+    for (const id of ["filterSelect", "fpuSelect"]) {
+      const control = this.#form.querySelector(`#${id}`);
+      if (control && control.value === control.dataset.read) formData.delete(id);
     }
 
     // Calibrations are read-only except for the State field, so flag the request

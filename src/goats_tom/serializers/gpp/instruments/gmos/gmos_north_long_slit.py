@@ -24,8 +24,8 @@ class GMOSNorthLongSlitSerializer(_BaseGMOSSerializer):
     """Serializer for GMOS-North long slit input data."""
 
     centralWavelengthInput = serializers.FloatField(required=False, allow_null=True)
-    # Only sent when creating from an approved configuration; updating an
-    # existing observation leaves the optics alone.
+    # Only sent when creating from an approved configuration: an existing
+    # observation keeps its grating. Its FPU and filter can change.
     hiddenGratingInput = serializers.ChoiceField(
         choices=[g.value for g in GmosNorthGrating],
         required=False,
@@ -67,8 +67,9 @@ class GMOSNorthLongSlitSerializer(_BaseGMOSSerializer):
         if fpu := data.get("fpuSelect"):
             result["fpu"] = fpu
 
-        if filter_ := data.get("filterSelect"):
-            result["filter"] = filter_
+        # Left out, GPP keeps the filter it has; None, it takes the filter out.
+        if "filterSelect" in data:
+            result["filter"] = data["filterSelect"] or None
 
         if (cw := data.get("centralWavelengthInput")) is not None:
             result["centralWavelength"] = {"nanometers": cw}

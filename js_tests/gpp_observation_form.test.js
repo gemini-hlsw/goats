@@ -1207,7 +1207,6 @@ const configOptions = (grating = "R400_G5310", arm = "gmosNorth") => ({
 });
 
 const R400_FILTERS = [
-  { value: "", labelText: "None" },
   { value: "OG515", labelText: "OG515" },
   { value: "GG455", labelText: "GG455" },
 ];
@@ -1356,11 +1355,11 @@ test("the FPU is asked for until it is chosen", async () => {
   expect(isOutlined(fpu)).toBe(false);
 });
 
-test("the FPU and filter chosen are what is sent, no filter as none", async () => {
+test("the FPU and filter chosen are what is sent, and no filter until one is chosen", async () => {
   const { form, fpu, filter } = await renderNewLongSlit();
 
   pick(fpu, "LONG_SLIT_1_00");
-  expect(form.getData().get("filterSelect")).toBe("");
+  expect(form.getData().has("filterSelect")).toBe(false);
 
   pick(filter, "CA_T");
   const data = form.getData();
@@ -1457,7 +1456,7 @@ test.each([
   expect(fieldOptions.defaultWavelengthDithers).toEqual(expected);
 });
 
-test("an existing observation keeps its FPU and Filter fields as they are", async () => {
+test("an existing observation without GPP's options keeps its fields as they are, and editable", async () => {
   const window = buildWindow();
   window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
   new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
@@ -1465,12 +1464,12 @@ test("an existing observation keeps its FPU and Filter fields as they are", asyn
     fieldOptions: await enumFieldOptions(window),
   });
   const { document } = window;
-  const filter = document.getElementById("filterSelect");
 
   expect(document.getElementById("centralWavelengthInput").hasAttribute("aria-invalid")).toBe(false);
   expect(document.getElementById("wavelengthDithersInput").placeholder).toBe("");
-  // As approved: GOATS does not change the filter of an existing observation.
-  expect(filter.disabled).toBe(true);
+  // What a new observation can change, an existing one can too.
+  expect(document.getElementById("filterSelect").disabled).toBe(false);
+  expect(document.getElementById("fpuSelect").disabled).toBe(false);
 });
 
 test("an existing observation shows and sends the black body temperature GPP has", async () => {
@@ -1757,4 +1756,186 @@ test("the slit stays outlined until one is chosen, drawn as it is with Tom Selec
   fpu.tomselect.setValue("LONG_SLIT_1_00");
 
   expect(fpu.tomselect.wrapper.classList.contains("border-danger")).toBe(false);
+});
+
+/**
+ * An existing R400 long slit observation, with OG515 and the 1.0″ slit at 764 nm,
+ * given what the observatory offers with its grating, as the controller does.
+ */
+async function renderExistingWithOptions({
+  filter = "OG515",
+  nanometers = 764,
+  options = configOptions(),
+} = {}) {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => ENUMS } });
+  await model.fetchEnums();
+  const observation = longSlit(filter);
+  Object.assign(observation.observingMode.gmosNorthLongSlit, {
+    fpu: "LONG_SLIT_1_00",
+    centralWavelength: { nanometers },
+  });
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    fieldOptions: {
+      ...model.enumFieldOptions(),
+      ...model.longSlitFieldOptions("gmosNorthLongSlit", "R400_G5310", options),
+    },
+  });
+  const byId = (id) => window.document.getElementById(id);
+  return {
+    form,
+    document: window.document,
+    fpu: byId("fpuSelect"),
+    filter: byId("filterSelect"),
+    wavelength: byId("centralWavelengthInput"),
+  };
+}
+
+/** What a dropdown drawn with Tom Select lists, in its order. */
+const listed = (select) =>
+  Object.values(select.tomselect.options)
+    .sort((a, b) => a.$order - b.$order)
+    .map((option) => option.text);
+
+test("an existing long slit observation offers what a new one with its grating does", async () => {
+  const { document, fpu, filter } = await renderExistingWithOptions();
+
+  expect(listed(filter)).toEqual(["None", "OG515", "GG455"]);
+  expect(listed(fpu)).toEqual(["Longslit 0.50 arcsec", "Longslit 1.00 arcsec"]);
+  expect([shown(fpu), shown(filter)]).toEqual(["Longslit 1.00 arcsec", "OG515"]);
+  expect(figure(document, "Coverage").note).toBe("520–1008 nm · the dithers fill the CCD gaps");
+});
+
+test("an existing observation offers every filter and FPU when GPP gives no options", async () => {
+  const { fpu, filter } = await renderExistingWithOptions({ options: { spectroscopy: [] } });
+
+  expect(listed(filter)).toEqual(["None", "g", "r", "OG515", "g+OG515"]);
+  // Every slit GOATS knows, the observation's among them.
+  expect(listed(fpu)).toEqual(
+    expect.arrayContaining(["Longslit 0.25 arcsec", "Longslit 1.00 arcsec", "Longslit 5.00 arcsec"]),
+  );
+});
+
+test("an existing observation sends its filter and FPU only once changed, and None clears the filter", async () => {
+  const { form, fpu, filter } = await renderExistingWithOptions();
+
+  expect(form.getData().has("filterSelect")).toBe(false);
+  expect(form.getData().has("fpuSelect")).toBe(false);
+
+  pick(fpu, "LONG_SLIT_0_50");
+  pick(filter, "");
+  const data = form.getData();
+
+  expect(data.get("fpuSelect")).toBe("LONG_SLIT_0_50");
+  expect(data.get("filterSelect")).toBe("");
+});
+
+test("another filter keeps an existing observation's wavelength, outlined when it does not pass it", async () => {
+  const { filter, wavelength } = await renderExistingWithOptions({
+    filter: "GG455",
+    nanometers: 500,
+  });
+  expect(wavelength.getAttribute("aria-invalid")).toBe("false");
+
+  // OG515 passes from 520 nm, and recommends 764.
+  change(filter, "OG515");
+
+  expect(wavelength.value).toBe("500");
+  expect(wavelength.getAttribute("aria-invalid")).toBe("true");
+});
+
+/**
+ * A controller whose model keeps each request for GPP's configuration options
+ * waiting until `answer(i)` gives the i-th one its answer.
+ */
+function controllerWithPendingOptions() {
+  const window = buildWindow();
+  const renders = [];
+  const callbacks = {};
+  const answers = [];
+  const observations = {
+    "o-1": longSlit("OG515"),
+    "o-2": { id: "o-2", observingMode: { mode: "GMOS_NORTH_IMAGING" } },
+  };
+  const model = {
+    getNormalObservation: (id) => observations[id],
+    getTooConfiguration: () => longSlitConfiguration(),
+    enumFieldOptions: () => ({ priority: [] }),
+    fetchConfigOptions: (instrument) =>
+      new Promise((resolve) => answers.push(() => resolve({ instrument }))),
+    longSlitFieldOptions: (key, grating, options) => ({ fpu: [key, grating, options.instrument] }),
+    buildConfigurationObservation: () => ({ observation: { id: "too" }, fieldOptions: {} }),
+    getProgram: () => {},
+    fetchObservations: async () => true,
+    fetchTooConfigurations: async () => {},
+  };
+  const view = {
+    bindCallback: (name, handler) => (callbacks[name] = handler),
+    render: (command, parameter) => renders.push([command, parameter]),
+  };
+  new (window.eval("GPPController"))(model, view, {});
+  const answer = async (i) => {
+    answers[i]();
+    await new Promise((resolve) => setTimeout(resolve));
+  };
+  // The forms shown and the ToO buttons set, in order.
+  const shown = () =>
+    renders
+      .map(([name]) => name)
+      .filter((name) => /^update(NormalObservation|TooConfiguration)$|TooButtons$/.test(name));
+  return { callbacks, renders, answer, shown };
+}
+
+test("picking an existing long slit observation loads what GPP offers with its grating first", async () => {
+  const { callbacks, renders, answer } = controllerWithPendingOptions();
+  const formsShown = () => renders.filter(([name]) => name === "updateNormalObservation");
+
+  callbacks.selectNormalObservation({ observationId: "o-1" });
+  expect(renders.at(-1)).toEqual(["observationFormLoading", "Loading the observation..."]);
+  await answer(0);
+
+  expect(formsShown().map(([, { fieldOptions }]) => fieldOptions)).toEqual([
+    { priority: [], fpu: ["gmosNorthLongSlit", "R400_G5310", "GMOS_NORTH"] },
+  ]);
+
+  // Picking another while the options are on their way shows that one alone.
+  callbacks.selectNormalObservation({ observationId: "o-1" });
+  callbacks.selectNormalObservation({ observationId: "o-2" });
+  await answer(1);
+
+  expect(formsShown().map(([, { observation }]) => observation.id)).toEqual(["o-1", "o-2"]);
+});
+
+test("a ToO configuration picked while an observation's options are on their way keeps its form", async () => {
+  const { callbacks, answer, shown } = controllerWithPendingOptions();
+
+  callbacks.selectNormalObservation({ observationId: "o-1" });
+  callbacks.selectTooConfiguration({ configurationId: "cr-1" });
+  await answer(1);
+  await answer(0);
+
+  expect(shown()).toEqual(["disableTooButtons", "updateTooConfiguration", "enableTooButtons"]);
+});
+
+test("another program picked while an observation's options are on their way leaves no form", async () => {
+  const { callbacks, answer, shown } = controllerWithPendingOptions();
+
+  callbacks.selectNormalObservation({ observationId: "o-1" });
+  await callbacks.selectProgram({ programId: "p-2" });
+  await answer(0);
+
+  expect(shown()).toEqual([]);
+});
+
+test("an observation picked while a ToO configuration's options are on their way keeps its form", async () => {
+  const { callbacks, answer, shown } = controllerWithPendingOptions();
+
+  callbacks.selectTooConfiguration({ configurationId: "cr-1" });
+  callbacks.selectNormalObservation({ observationId: "o-2" });
+  await answer(0);
+
+  // Create stays off, as the panel left it on picking the observation.
+  expect(shown()).toEqual(["disableTooButtons", "updateNormalObservation"]);
 });

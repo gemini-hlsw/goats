@@ -1,0 +1,1 @@
+Added the ability to edit the filter and FPU of existing GMOS long slit observations
