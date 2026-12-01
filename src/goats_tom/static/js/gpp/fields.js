@@ -479,26 +479,22 @@ function generateGmosLongSlitFields(site) {
       path: `${obsPath}.filter`,
       id: "filter",
       element: "select",
-      // The filters GPP offers with the approved disperser; updating an existing
-      // observation, every filter GPP defines, just to display its value. The
-      // list below is what the form falls back to.
+      // The filters GPP offers with the grating in long slit, or else every
+      // filter GPP defines. The list below is what the form falls back to.
       optionsFrom: ["filter", `gmos${site}Filter`],
       options: lookupOptions(filterLookup),
       emptyOption: "None",
-      readOnly: "normal",
     },
     {
       labelText: "FPU",
       path: `${obsPath}.fpu`,
       id: "fpu",
       element: "select",
-      // The FPUs GPP offers with the approved disperser; updating an existing
-      // observation, every FPU GPP defines, just to display its value. The list
-      // below is what the form falls back to.
+      // The FPUs GPP offers with the grating in long slit, or else every FPU
+      // GPP defines. The list below is what the form falls back to.
       optionsFrom: ["fpu", `gmos${site}BuiltinFpu`],
       options: lookupOptions(fpuLookup),
       colSize: "col-lg-6",
-      readOnly: "normal",
       required: "too",
     },
     {

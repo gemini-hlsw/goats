@@ -168,3 +168,20 @@ def test_cleared_wavelength_dithers_reach_gpp_as_null() -> None:
     assert model.model_dump(by_alias=True, exclude_unset=True) == {
         "explicitWavelengthDithers": None
     }
+
+
+@pytest.mark.parametrize(
+    "data, expected",
+    [
+        ({}, None),
+        ({"filterSelect": ""}, {"filter": None}),
+        ({"filterSelect": "OG515"}, {"filter": "OG515"}),
+    ],
+)
+def test_filter_left_out_cleared_or_chosen(data, expected) -> None:
+    """Left out, GPP keeps the filter; chosen as None, GPP takes it out."""
+    serializer = GMOSNorthLongSlitSerializer(data=data)
+    assert serializer.is_valid(), serializer.errors
+    model = serializer.to_pydantic()
+    dumped = model and model.model_dump(by_alias=True, exclude_unset=True)
+    assert dumped == expected
