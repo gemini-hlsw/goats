@@ -25,12 +25,13 @@ const SCRIPTS = [
   "gpp/gpp.js",
 ];
 
-/** What the enums endpoint serves for the scheduling choices. */
+/** What the enums endpoint serves for the scheduling choices and GMOS-N filters. */
 const ENUMS = {
   priority: ["LOW", "MEDIUM", "HIGH"],
   tooActivation: ["NONE", "RAPID", "INTERRUPTING"],
   schedulingMode: ["UNCONSTRAINED", "NO_SPLITTING", "UNINTERRUPTIBLE"],
   imageQuality: ["POINT_THREE"],
+  gmosNorthFilter: ["G_PRIME", "R_PRIME", "OG515", "G_PRIME_OG515"],
 };
 
 function buildWindow() {
@@ -741,6 +742,208 @@ test("a long slit form submits its spatial offsets once changed", async () => {
       { q: { arcseconds: -10 }, guiding: "DISABLED" },
     ],
   });
+});
+
+/** The labels of a section of the form, in the order they are read. */
+const sectionLabels = (document, section) =>
+  [...document.querySelectorAll(`#section-${section} label.form-label`)]
+    .map((label) => label.textContent.trim())
+    .filter(Boolean);
+
+/** An existing long slit observation of a sidereal target, as GPP serves it. */
+async function renderExistingLongSlit(filter = null) {
+  const window = buildWindow();
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: {
+      id: "o-1",
+      priority: "MEDIUM",
+      schedulingConstraints: { tooActivation: "NONE", schedulingMode: "UNCONSTRAINED" },
+      program: { allocations: [], timeCharge: [] },
+      targetEnvironment: {
+        firstScienceTarget: {
+          sidereal: { ra: { hms: "10:00:00.000" }, dec: { dms: "+20:00:00.00" } },
+          sourceProfile: {
+            point: { bandNormalized: { sed: { blackBodyTempK: 6000 }, brightnesses: [] } },
+          },
+        },
+      },
+      observingMode: {
+        instrument: "GMOS_NORTH",
+        mode: "GMOS_NORTH_LONG_SLIT",
+        gmosNorthLongSlit: { grating: "R400_G5310", filter },
+      },
+    },
+    fieldOptions: await enumFieldOptions(window),
+  });
+  return window.document;
+}
+
+test("Details reads the observation first, then its target, next to its brightnesses", async () => {
+  const document = await renderExistingLongSlit();
+
+  expect(sectionLabels(document, "details")).toEqual([
+    "ID",
+    "Reference",
+    "State",
+    "Priority",
+    "Science Band",
+    "ToO Activation",
+    "Scheduling Mode",
+    "Title",
+    "Discovery Survey",
+    "Observer Notes",
+    "Right Ascension",
+    "Declination",
+    "μ Right Ascension",
+    "μ Declination",
+    "Parallax",
+    "Radial Velocity",
+    "Profile",
+    "SED",
+    "Temperature",
+  ]);
+});
+
+test("Configuration reads as Explore's: the light's path, its wavelengths, then the pointing", async () => {
+  const labels = sectionLabels(await renderExistingLongSlit(), "configuration");
+
+  expect(labels.slice(0, 8)).toEqual([
+    "Instrument",
+    "Grating",
+    "Filter",
+    "FPU",
+    "Central λ",
+    "λ Dithers",
+    "Position Angle",
+    "Spatial Offsets",
+  ]);
+  expect(labels.filter((label) => label === "Position Angle")).toHaveLength(1);
+});
+
+test("an observation in a mode GOATS has no fields for still shows its position angle", async () => {
+  const window = buildWindow();
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: observationIn("GMOS_NORTH_IFU"),
+    fieldOptions: await enumFieldOptions(window),
+  });
+
+  expect(sectionLabels(window.document, "configuration")).toEqual(["Position Angle"]);
+});
+
+test.each([
+  [null, "None"],
+  ["OG515", "OG515"],
+  ["R_PRIME", "r"],
+  ["G_PRIME_OG515", "g+OG515"],
+])("an existing observation with filter %s shows %s", async (filter, label) => {
+  const select = (await renderExistingLongSlit(filter)).getElementById("filterSelect");
+
+  expect(select.selectedOptions[0].textContent).toBe(label);
+  expect(select.value).toBe(filter ?? "");
+});
+
+test("an existing observation offers the filters GPP serves, named by Lookups or else by their own name", async () => {
+  const window = buildWindow();
+  const ObservationForm = window.eval("ObservationForm");
+  // A filter GPP adds and GOATS has no name for yet still shows, readably.
+  const served = { ...ENUMS, gmosNorthFilter: [...ENUMS.gmosNorthFilter, "NEW_FILTER"] };
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => served } });
+  await model.fetchEnums();
+  const fieldOptions = model.enumFieldOptions();
+  new ObservationForm(window.document.getElementById("form"), {
+    observation: {
+      priority: "MEDIUM",
+      schedulingConstraints: { tooActivation: "NONE", schedulingMode: "UNCONSTRAINED" },
+      observingMode: {
+        mode: "GMOS_NORTH_LONG_SLIT",
+        gmosNorthLongSlit: { grating: "R400_G5310", filter: "NEW_FILTER" },
+      },
+    },
+    fieldOptions,
+  });
+  const select = window.document.getElementById("filterSelect");
+
+  expect([...select.options].map((option) => option.textContent)).toEqual([
+    "None", "g", "r", "OG515", "g+OG515", "New Filter",
+  ]);
+  expect(select.selectedOptions[0].textContent).toBe("New Filter");
+});
+
+test("an observation with no filters served falls back to the ones the form ships with", async () => {
+  const window = buildWindow();
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: observationIn("GMOS_NORTH_LONG_SLIT"),
+  });
+  const select = window.document.getElementById("filterSelect");
+
+  const offered = [...select.options].map((option) => option.textContent);
+
+  expect(offered.slice(0, 4)).toEqual(["None", "g", "r", "i"]);
+  expect(offered).toHaveLength(1 + 28);
+});
+
+test("an existing observation offers the FPUs GPP serves, named by Lookups", async () => {
+  const window = buildWindow();
+  const served = { ...ENUMS, gmosNorthBuiltinFpu: ["LONG_SLIT_0_50", "LONG_SLIT_1_00"] };
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => served } });
+  await model.fetchEnums();
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: observationIn("GMOS_NORTH_LONG_SLIT", {
+      observingMode: {
+        mode: "GMOS_NORTH_LONG_SLIT",
+        gmosNorthLongSlit: { grating: "R400_G5310", fpu: "LONG_SLIT_1_00" },
+      },
+    }),
+    fieldOptions: model.enumFieldOptions(),
+  });
+  const select = window.document.getElementById("fpuSelect");
+
+  expect([...select.options].map((option) => option.textContent)).toEqual([
+    "Longslit 0.50 arcsec",
+    "Longslit 1.00 arcsec",
+  ]);
+  expect(select.selectedOptions[0].textContent).toBe("Longslit 1.00 arcsec");
+});
+
+test("a black body's temperature is in kelvin", async () => {
+  const input = (await renderExistingLongSlit()).getElementById("sedBlackBodyTempK");
+
+  expect(input.nextElementSibling.textContent).toBe("K");
+});
+
+test("brightnesses show bands and units as Explore names them, and keep GPP's names", () => {
+  const window = buildWindow();
+  const BrightnessesEditor = window.eval("BrightnessesEditor");
+  new BrightnessesEditor(window.document.getElementById("form"), {
+    data: [{ band: "SLOAN_R", value: 18.5, units: "AB_MAGNITUDE" }],
+  });
+  const shown = (id) => {
+    const select = window.document.getElementById(id);
+    return [select.value, select.selectedOptions[0].textContent];
+  };
+
+  expect(shown("brightnessBandSelect0")).toEqual(["SLOAN_R", "r"]);
+  expect(shown("brightnessUnitsSelect0")).toEqual(["AB_MAGNITUDE", "AB mag"]);
+});
+
+test("a science band is named as Explore names it", () => {
+  const window = buildWindow();
+  const parent = window.document.getElementById("form");
+  new (window.eval("ScienceBandEditor"))(parent, {
+    data: ["BAND2", [{ scienceBand: "BAND2", duration: { hours: 10 } }], []],
+  });
+
+  expect(parent.querySelector("button.form-select").textContent).toBe("Band-2");
+});
+
+test("each offset's buttons say what they do", () => {
+  const { rowButtons } = renderSpatialOffsets(buildWindow(), {
+    defaultTelescopeConfigs: alongSlit([0, 15], [1]),
+  });
+  const said = (index) => [...rowButtons(index)].map((button) => button.title);
+
+  expect(said(0)).toEqual(["Guiding on", "Remove"]);
+  expect(said(1)).toEqual(["Guiding off", "Remove"]);
 });
 
 /** A form showing an observation in `state`, in the given form mode. */

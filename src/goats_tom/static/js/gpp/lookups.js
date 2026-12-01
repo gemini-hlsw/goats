@@ -26,6 +26,45 @@ class Lookups {
     THREE_POINT_ZERO: "< 3.00 mag",
   };
 
+  /**
+   * Brightness bands, by the short names Explore shows. Gaia's G is named with
+   * Gaia, so it does not read as Sloan's g.
+   */
+  static brightnessBand = {
+    SLOAN_U: "u",
+    SLOAN_G: "g",
+    SLOAN_R: "r",
+    SLOAN_I: "i",
+    SLOAN_Z: "z",
+    U: "U",
+    B: "B",
+    V: "V",
+    R: "R",
+    I: "I",
+    Y: "Y",
+    J: "J",
+    H: "H",
+    K: "K",
+    L: "L",
+    M: "M",
+    N: "N",
+    Q: "Q",
+    AP: "AP",
+    GAIA: "Gaia G",
+    GAIA_BP: "Gaia BP",
+    GAIA_RP: "Gaia RP",
+  };
+
+  /** Brightness units, as Explore writes them. */
+  static brightnessUnits = {
+    VEGA_MAGNITUDE: "Vega mag",
+    AB_MAGNITUDE: "AB mag",
+    JANSKY: "Jy",
+    W_PER_M_SQUARED_PER_UM: "W/m²/µm",
+    ERG_PER_S_PER_CM_SQUARED_PER_A: "erg/s/cm²/Å",
+    ERG_PER_S_PER_CM_SQUARED_PER_HZ: "erg/s/cm²/Hz",
+  };
+
   static gmosRoi = {
     FULL_FRAME: "Full Frame",
     CCD2: "CCD2",
@@ -80,6 +119,71 @@ class Lookups {
     IFU_NS_BLUE: "IFU NS Blue",
     IFU_NS_RED: "IFU NS Red",
     PINHOLE: "Pinhole",
+  };
+
+  /** GMOS-N filters, by the short names GPP and Explore give them. */
+  static gmosNorthFilter = {
+    G_PRIME: "g",
+    R_PRIME: "r",
+    I_PRIME: "i",
+    Z_PRIME: "z",
+    Z: "Z",
+    Y: "Y",
+    RI: "r+i",
+    GG455: "GG455",
+    OG515: "OG515",
+    RG610: "RG610",
+    CA_T: "CaT",
+    HA: "Ha",
+    HA_C: "HaC",
+    DS920: "DS920",
+    SII: "SII",
+    OIII: "OIII",
+    OIIIC: "OIIIC",
+    OVI: "OVI",
+    OVIC: "OVIC",
+    HE_II: "HeII",
+    HE_IIC: "HeIIC",
+    HARTMANN_A_R_PRIME: "r+HartA",
+    HARTMANN_B_R_PRIME: "r+HartB",
+    G_PRIME_GG455: "g+GG455",
+    G_PRIME_OG515: "g+OG515",
+    R_PRIME_RG610: "r+RG610",
+    I_PRIME_CA_T: "i+CaT",
+    Z_PRIME_CA_T: "z+CaT",
+  };
+
+  /** GMOS-S filters, by the short names GPP and Explore give them. */
+  static gmosSouthFilter = {
+    U_PRIME: "u",
+    G_PRIME: "g",
+    R_PRIME: "r",
+    I_PRIME: "i",
+    Z_PRIME: "z",
+    Z: "Z",
+    Y: "Y",
+    GG455: "GG455",
+    OG515: "OG515",
+    RG610: "RG610",
+    RG780: "RG780",
+    CA_T: "CaT",
+    HARTMANN_A_R_PRIME: "r+HartA",
+    HARTMANN_B_R_PRIME: "r+HartB",
+    G_PRIME_GG455: "g+GG455",
+    G_PRIME_OG515: "g+OG515",
+    R_PRIME_RG610: "r+RG610",
+    I_PRIME_RG780: "i+RG780",
+    I_PRIME_CA_T: "i+CaT",
+    Z_PRIME_CA_T: "z+CaT",
+    HA: "Ha",
+    SII: "SII",
+    HA_C: "HaC",
+    OIII: "OIII",
+    OIIIC: "OIIIC",
+    OVI: "OVI",
+    OVIC: "OVIC",
+    HE_II: "HeII",
+    HE_IIC: "HeIIC",
   };
   static gmosImagingOffsetVariant = {
     PRE_IMAGING: "pre-imaging",

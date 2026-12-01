@@ -63,6 +63,9 @@ def _array_values(file_name: str, pattern: str) -> list[str]:
 def _field_options(field_id: str) -> list[str]:
     """Return the option values a ``fields.js`` select offers.
 
+    The field is either an entry of a list or a constant of its own, such as
+    the position angle, which each observing mode places among its fields.
+
     Parameters
     ----------
     field_id : str
@@ -75,7 +78,7 @@ def _field_options(field_id: str) -> list[str]:
     """
     text = (JS_DIR / "fields.js").read_text()
     match = re.search(
-        rf'id: "{field_id}",(.*?)\n  \}},', text, re.S
+        rf'id: "{field_id}",(.*?)\n(?:  \}},|\}};)', text, re.S
     )
     assert match is not None, f"{field_id} not found in fields.js"
     return re.findall(r'value: "([A-Z0-9_]+)"', match.group(1))
@@ -88,9 +91,13 @@ def _field_options(field_id: str) -> list[str]:
         ("cloudExtinction", enums.CloudExtinctionPreset),
         ("gmosNorthBuiltinFpu", enums.GmosNorthBuiltinFpu),
         ("gmosSouthBuiltinFpu", enums.GmosSouthBuiltinFpu),
+        ("gmosNorthFilter", enums.GmosNorthFilter),
+        ("gmosSouthFilter", enums.GmosSouthFilter),
         ("gmosRoi", enums.GmosRoi),
         ("gmosBinning", enums.GmosBinning),
         ("gmosReadMode", enums.GmosAmpReadMode),
+        ("brightnessBand", enums.Band),
+        ("brightnessUnits", enums.BrightnessIntegratedUnits),
     ],
 )
 def test_lookup_matches_the_schema(lookup: str, enum_class: type[Enum]) -> None:

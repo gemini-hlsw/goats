@@ -186,6 +186,9 @@ class SpatialOffsetsEditor {
         this.#refreshList();
       },
     );
+    // The icon alone does not say what it switches.
+    toggleButton.title = offset.enabled ? "Guiding on" : "Guiding off";
+    toggleButton.setAttribute("aria-pressed", String(offset.enabled));
 
     const removeButton = this.#createButton(
       ["btn", "btn-sm", "btn-outline-danger"],
@@ -196,6 +199,7 @@ class SpatialOffsetsEditor {
         this.#refreshList();
       },
     );
+    removeButton.title = "Remove";
 
     // GPP needs at least one offset.
     if (index === 0) {

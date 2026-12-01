@@ -25,9 +25,14 @@
  *    Each option can be a string (used for both value and label) or an object
  *    with `labelText`, `value`, and `disabled` properties.
  *
- * optionsFrom : string (optional)
+ * optionsFrom : string | Array<string> (optional)
  *    Name of the GPP enum (or configuration choice) whose values the select
- *    offers, taking precedence over `options`.
+ *    offers, taking precedence over `options`. Given several names, the first
+ *    one with choices is offered.
+ *
+ * emptyOption : string (optional)
+ *    Label of the blank choice, added when the choices offered lack one, as
+ *    "None" for no filter.
  *
  * type        : string (default: "text")
  *     Input type attribute (e.g., "number", "text", etc.).
@@ -134,12 +139,53 @@ const SHARED_FIELDS = [
     optionsFrom: "priority",
   },
   {
+    path: "scienceBand",
+    handler: "handleScienceBand",
+    allocationsPath: "program.allocations",
+    timeChargePath: "program.timeCharge",
+  },
+  {
     labelText: "ToO Activation",
     path: "schedulingConstraints.tooActivation",
     id: "tooActivation",
     colSize: "col-lg-6",
     element: "select",
     optionsFrom: "tooActivation",
+  },
+  {
+    labelText: "Scheduling Mode",
+    path: "schedulingConstraints.schedulingMode",
+    id: "schedulingMode",
+    colSize: "col-lg-6",
+    element: "select",
+    optionsFrom: "schedulingMode",
+  },
+  {
+    labelText: "Title",
+    path: "title",
+    id: "title",
+    colSize: "col-lg-6",
+    showIfMode: "both",
+    hasOverride: true,
+    lockOverrideInMode: "too",
+    overridePlaceholder: "Using selected target's name",
+    targetValueKey: "name",
+  },
+  {
+    labelText: "Discovery Survey",
+    path: "subtitle",
+    formatter: Formatters.discoverySurveyFromSubtitle,
+    id: "discoverySurvey",
+    colSize: "col-lg-6",
+    showIfMode: "both",
+    datalist: ["Rubin", "ZTF"],
+  },
+  {
+    labelText: "Observer Notes",
+    path: "observerNotes",
+    element: "textarea",
+    colSize: "col-12",
+    id: "observerNotes",
   },
   {
     labelText: "Right Ascension",
@@ -164,40 +210,6 @@ const SHARED_FIELDS = [
     targetValueKey: "dec",
   },
   {
-    labelText: "Title",
-    path: "title",
-    id: "title",
-    colSize: "col-lg-6",
-    showIfMode: "both",
-    hasOverride: true,
-    lockOverrideInMode: "too",
-    overridePlaceholder: "Using selected target's name",
-    targetValueKey: "name",
-  },
-  {
-    labelText: "Discovery Survey",
-    path: "subtitle",
-    formatter: Formatters.discoverySurveyFromSubtitle,
-    id: "discoverySurvey",
-    colSize: "col-lg-6",
-    showIfMode: "both",
-    datalist: ["Rubin", "ZTF"],
-  },
-  {
-    labelText: "Radial Velocity",
-    path: "targetEnvironment.firstScienceTarget.sidereal.radialVelocity.kilometersPerSecond",
-    suffix: "km/s",
-    type: "number",
-    id: "radialVelocity",
-  },
-  {
-    labelText: "Parallax",
-    path: "targetEnvironment.firstScienceTarget.sidereal.parallax.milliarcseconds",
-    suffix: "mas",
-    type: "number",
-    id: "parallax",
-  },
-  {
     labelText: "μ Right Ascension",
     path: "targetEnvironment.firstScienceTarget.sidereal.properMotion.ra.milliarcsecondsPerYear",
     suffix: "mas/year",
@@ -214,25 +226,18 @@ const SHARED_FIELDS = [
     colSize: "col-lg-6",
   },
   {
-    path: "scienceBand",
-    handler: "handleScienceBand",
-    allocationsPath: "program.allocations",
-    timeChargePath: "program.timeCharge",
+    labelText: "Parallax",
+    path: "targetEnvironment.firstScienceTarget.sidereal.parallax.milliarcseconds",
+    suffix: "mas",
+    type: "number",
+    id: "parallax",
   },
   {
-    labelText: "Scheduling Mode",
-    path: "schedulingConstraints.schedulingMode",
-    id: "schedulingMode",
-    colSize: "col-lg-6",
-    element: "select",
-    optionsFrom: "schedulingMode",
-  },
-  {
-    labelText: "Observer Notes",
-    path: "observerNotes",
-    element: "textarea",
-    colSize: "col-12",
-    id: "observerNotes",
+    labelText: "Radial Velocity",
+    path: "targetEnvironment.firstScienceTarget.sidereal.radialVelocity.kilometersPerSecond",
+    suffix: "km/s",
+    type: "number",
+    id: "radialVelocity",
   },
   // Source profile section.
   {
@@ -328,23 +333,28 @@ const SHARED_FIELDS = [
     handler: "handleFinderCharts",
   },
   { section: "Configuration" },
-  {
-    labelText: "Position Angle",
-    id: "posAngleConstraint",
-    path: "posAngleConstraint",
-    handler: "handlePosAngleConstraint",
-    options: [
-      { labelText: "Fixed", value: "FIXED" },
-      { labelText: "Allow 180° Flip", value: "ALLOW_FLIP" },
-      { labelText: "Average Parallactic", value: "AVERAGE_PARALLACTIC" },
-      { labelText: "Parallactic Override", value: "PARALLACTIC_OVERRIDE" },
-      { labelText: "Unbounded", value: "UNBOUNDED" },
-    ],
-    element: "select",
-    value: "FIXED",
-    suffix: "°E of N",
-  },
 ];
+
+/**
+ * The position angle, which each observing mode places among its own fields:
+ * after what the light goes through, and before the offsets, which turn with it.
+ */
+const POS_ANGLE_FIELD = {
+  labelText: "Position Angle",
+  id: "posAngleConstraint",
+  path: "posAngleConstraint",
+  handler: "handlePosAngleConstraint",
+  options: [
+    { labelText: "Fixed", value: "FIXED" },
+    { labelText: "Allow 180° Flip", value: "ALLOW_FLIP" },
+    { labelText: "Average Parallactic", value: "AVERAGE_PARALLACTIC" },
+    { labelText: "Parallactic Override", value: "PARALLACTIC_OVERRIDE" },
+    { labelText: "Unbounded", value: "UNBOUNDED" },
+  ],
+  element: "select",
+  value: "FIXED",
+  suffix: "°E of N",
+};
 
 /**
  * Turn a lookup map into `<select>` options.
@@ -385,14 +395,7 @@ function generateGmosImagingFields(site) {
       lookup: Lookups.instrument,
       readOnly: "both",
     },
-    {
-      labelText: "Position Angle",
-      path: "posAngleConstraint.angle.degrees",
-      suffix: "deg",
-      type: "number",
-      id: "posAngle",
-      readOnly: "both",
-    },
+    POS_ANGLE_FIELD,
     {
       path: `${obsPath}.variant`,
       handler: "handleOffsetVariant",
@@ -445,6 +448,7 @@ function generateGmosImagingFields(site) {
 function generateGmosLongSlitFields(site) {
   const obsPath = `observingMode.gmos${site}LongSlit`;
   const fpuLookup = Lookups[`gmos${site}BuiltinFpu`];
+  const filterLookup = Lookups[`gmos${site}Filter`];
 
   return [
     {
@@ -464,14 +468,6 @@ function generateGmosLongSlitFields(site) {
       readOnly: "both",
     },
     {
-      labelText: "Position Angle",
-      path: "posAngleConstraint.angle.degrees",
-      suffix: "deg",
-      type: "number",
-      id: "posAngle",
-      readOnly: "both",
-    },
-    {
       labelText: "Grating",
       path: `${obsPath}.grating`,
       id: "grating",
@@ -483,8 +479,12 @@ function generateGmosLongSlitFields(site) {
       path: `${obsPath}.filter`,
       id: "filter",
       element: "select",
-      // The filters GPP offers with the approved disperser.
-      optionsFrom: "filter",
+      // The filters GPP offers with the approved disperser; updating an existing
+      // observation, every filter GPP defines, just to display its value. The
+      // list below is what the form falls back to.
+      optionsFrom: ["filter", `gmos${site}Filter`],
+      options: lookupOptions(filterLookup),
+      emptyOption: "None",
       readOnly: "normal",
     },
     {
@@ -493,19 +493,20 @@ function generateGmosLongSlitFields(site) {
       id: "fpu",
       element: "select",
       // The FPUs GPP offers with the approved disperser; updating an existing
-      // observation falls back to the full list, just to display its value.
-      optionsFrom: "fpu",
+      // observation, every FPU GPP defines, just to display its value. The list
+      // below is what the form falls back to.
+      optionsFrom: ["fpu", `gmos${site}BuiltinFpu`],
       options: lookupOptions(fpuLookup),
       colSize: "col-lg-6",
       readOnly: "normal",
       required: "too",
     },
     {
-      labelText: "Spatial Offsets",
-      path: obsPath,
-      id: "spatialOffsets",
-      handler: "handleSpatialOffsets",
-      colSize: "col-lg-12",
+      labelText: "Central λ",
+      path: `${obsPath}.centralWavelength.nanometers`,
+      id: "centralWavelength",
+      suffix: "nm",
+      required: "too",
     },
     {
       labelText: "λ Dithers",
@@ -515,12 +516,13 @@ function generateGmosLongSlitFields(site) {
       handler: "handleWavelengthDithersList",
       colSize: "col-lg-6",
     },
+    POS_ANGLE_FIELD,
     {
-      labelText: "Central λ",
-      path: `${obsPath}.centralWavelength.nanometers`,
-      id: "centralWavelength",
-      suffix: "nm",
-      required: "too",
+      labelText: "Spatial Offsets",
+      path: obsPath,
+      id: "spatialOffsets",
+      handler: "handleSpatialOffsets",
+      colSize: "col-lg-12",
     },
     {
       labelText: "Exposure Mode",

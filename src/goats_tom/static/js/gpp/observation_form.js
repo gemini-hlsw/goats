@@ -432,10 +432,14 @@ class ObservationForm {
       // Fields whose choices GPP decides, such as the FPUs that go with an
       // approved disperser. An empty list means they never arrived, so the
       // form falls back to the choices it ships with.
-      const given = meta.optionsFrom
-        ? this.#fieldOptions[meta.optionsFrom]
-        : null;
-      let options = given?.length ? given : meta.options;
+      const given = [meta.optionsFrom ?? []]
+        .flat()
+        .map((name) => this.#fieldOptions[name])
+        .find((choices) => choices?.length);
+      let options = given ?? meta.options ?? [];
+      if (meta.emptyOption && !options.some((option) => option.value === "")) {
+        options = [{ value: "", labelText: meta.emptyOption }, ...options];
+      }
       if (meta.id === "workflowState") {
         options = ObservationForm.#allowedStates(options, observation?.workflow);
       }
@@ -829,7 +833,9 @@ class ObservationForm {
   #getMergedFields(observation) {
     const sharedFields = SHARED_FIELDS;
     const mode = observation?.observingMode?.mode;
-    const instrumentFields = FIELD_CONFIGS[mode] ?? [];
+    // Each mode places the position angle among its own fields; an observation
+    // in a mode GOATS has no fields for, or with no mode yet, still shows it.
+    const instrumentFields = FIELD_CONFIGS[mode] ?? [POS_ANGLE_FIELD];
 
     if (!FIELD_CONFIGS.hasOwnProperty(mode)) {
       console.warn(

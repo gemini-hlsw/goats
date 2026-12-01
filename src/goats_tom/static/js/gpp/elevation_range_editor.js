@@ -129,7 +129,7 @@ class ElevationRangeEditor {
    * @private
    */
   #createLabel(text, htmlFor) {
-    const label = Utils.createElement("label", "form-label");
+    const label = Utils.createElement("label", ["form-label", "mb-1"]);
     label.textContent = text;
     label.htmlFor = htmlFor;
     return label;
