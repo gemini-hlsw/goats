@@ -243,7 +243,7 @@ class GPPModel {
    * Fetch all observations for the given program ID and refresh the cache.
    * @async
    * @param {string} programId  Program identifier (e.g. "GN-2025A-Q-101").
-   * @returns {Promise<boolean>} - Whether GPP answered.
+   * @returns {Promise<boolean>} - Whether GPP answered, for the program still picked.
    */
   async fetchObservations(programId) {
     this.clearObservations();
@@ -252,6 +252,8 @@ class GPPModel {
       const { matches, hasMore } = await this.#api.get(
         `${this.#gppObservationsUrl}?program_id=${programId}`,
       );
+      // Another program was picked while these were on their way.
+      if (this.#activeProgram && this.#activeProgram.id !== programId) return false;
 
       // One list holds every observation of the program, ToO ones included.
       for (const obs of matches?.results ?? []) {
@@ -282,6 +284,8 @@ class GPPModel {
       const { matches } = await this.#api.get(
         `${this.#gppConfigurationRequestsUrl}?program_id=${encodeURIComponent(programId)}`,
       );
+      // Another program was picked while these were on their way.
+      if (this.#activeProgram && this.#activeProgram.id !== programId) return;
       for (const configuration of matches ?? []) {
         const mode = configuration?.configuration?.observingMode?.mode;
         if (GPPModel.#targetsRegion(configuration) && GPPModel.#tooModes.has(mode)) {
@@ -1721,6 +1725,9 @@ class GPPController {
     // Fetch observations and approved configurations again.
     const answered = await this.#model.fetchObservations(programId);
     await this.#model.fetchTooConfigurations(programId);
+    // Another program was picked meanwhile: its own lists are on their way.
+    const picked = this.#model.activeProgram;
+    if (picked && picked.id !== programId) return;
 
     // Update both lists in one go.
     this.#view.render("updateNormalObservations", {
