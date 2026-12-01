@@ -197,6 +197,9 @@ class ObservationForm {
     this.#bindSchedulingMode();
     this.#bindCentralWavelength();
     this.#showDefaultWavelengthDithers();
+    this.#showCoverage(observation);
+    this.#showSkyView(observation);
+    this.#showOptionFigures();
 
     this.#openIncompleteSections();
 
@@ -312,6 +315,354 @@ class ObservationForm {
     const input = this.#form.querySelector("#wavelengthDithersInput");
     if (!dithers?.length || !input) return;
     input.placeholder = dithers.map((nanometers) => nanometers.toFixed(1)).join(", ");
+  }
+
+  /**
+   * In a new long slit observation, list each filter with what it passes and
+   * each slit with the resolution it gives, once their dropdowns are opened; the
+   * one chosen shows by its name alone.
+   * @private
+   */
+  #showOptionFigures() {
+    const passes = this.#fieldOptions.filterWavelengths;
+    const resolutions = this.#fieldOptions.fpuResolutions ?? {};
+    if (!passes) return;
+    ObservationForm.#withFigures(this.#form.querySelector("#filterSelect"), (value) =>
+      passes[value] ? `${passes[value].min}–${passes[value].max} nm` : "",
+    );
+    ObservationForm.#withFigures(this.#form.querySelector("#fpuSelect"), (value) =>
+      resolutions[value] ? `λ/Δλ ${resolutions[value]}` : "",
+    );
+  }
+
+  /**
+   * Draw a select with Tom Select, as the GPP panel does, so its opened list can
+   * show what each option gives on its right. Left as it is where Tom Select is
+   * not loaded, or the select cannot be changed.
+   * @param {?HTMLSelectElement} select
+   * @param {function(string): string} figureOf - What an option gives.
+   * @private
+   */
+  static #withFigures(select, figureOf) {
+    if (!select || select.disabled || typeof TomSelect === "undefined") return;
+    // The blank choice keeps the height of a line, as in a native select.
+    const text = (data, escape) => escape(data.text) || "&nbsp;";
+    const option = (data, escape) =>
+      `<div class="gpp-option"><span>${text(data, escape)}</span>` +
+      `<span class="gpp-option-figure">${escape(figureOf(data.value))}</span></div>`;
+    const item = (data, escape) => `<div>${text(data, escape)}</div>`;
+    const tomSelect = new TomSelect(select, {
+      maxOptions: null,
+      allowEmptyOption: true,
+      controlInput: '<input type="text" autocomplete="off" size="1" readonly />',
+      render: { option, item },
+    });
+    // The form outlines the select until it is answered; the widget is what shows.
+    const outline = () =>
+      tomSelect.wrapper.classList.toggle(
+        "border-danger",
+        select.classList.contains("border-danger"),
+      );
+    select.addEventListener("change", outline);
+    outline();
+  }
+
+  /**
+   * A drawing among the fields: its label, the drawing, and a line under it.
+   * @param {string} labelText
+   * @param {string} colSize
+   * @returns {{col: !HTMLElement, draw: !HTMLElement, note: !HTMLElement}}
+   * @private
+   */
+  static #figure(labelText, colSize) {
+    const col = Utils.createElement("div", [colSize]);
+    const label = Utils.createElement("div", ["form-label", "mb-1"]);
+    label.textContent = labelText;
+    const draw = Utils.createElement("div");
+    const note = Utils.createElement("div", ["form-text", "mt-1"]);
+    col.append(label, draw, note);
+    return { col, draw, note };
+  }
+
+  /**
+   * Draw, under the wavelengths of a new long slit observation, where the
+   * spectrum falls on GMOS' three CCDs at each λ dither, over what the filter
+   * passes: grey where the filter blocks it, hatched above twice the filter's
+   * cut-on, where the second order falls on the first. Redrawn as the filter,
+   * the wavelengths or the dithers change.
+   * @param {?Object} observation - The observation being created.
+   * @private
+   */
+  #showCoverage(observation) {
+    const passes = this.#fieldOptions.filterWavelengths;
+    const modes = observation?.observingMode ?? {};
+    const site = modes.gmosNorthLongSlit ? "North" : "South";
+    const grating = (modes.gmosNorthLongSlit ?? modes.gmosSouthLongSlit)?.grating;
+    const span = Lookups[`gmos${site}GratingCoverage`][String(grating).split("_")[0]];
+    const input = this.#form.querySelector("#centralWavelengthInput");
+    const dithers = this.#form.querySelector("#wavelengthDithersInput");
+    const filter = this.#form.querySelector("#filterSelect");
+    const after = dithers?.closest('[class*="col-"]');
+    if (!passes || !span || !input || !filter || !after) return;
+
+    const { col, draw, note } = ObservationForm.#figure("Coverage", "col-12");
+    after.after(col);
+
+    const { chip, gap } = Lookups[`gmos${site}Ccds`];
+    const perPixel = span / (3 * chip + 2 * gap);
+    // The three CCDs, blue to red, around a central wavelength.
+    const chips = (center) => {
+      const half = (chip / 2) * perPixel;
+      const step = (chip + gap) * perPixel;
+      return [-step, 0, step].map((shift) => [center + shift - half, center + shift + half]);
+    };
+    const gaps = (center) => {
+      const [a, b, c] = chips(center);
+      return [[a[1], b[0]], [b[1], c[0]]];
+    };
+    const clip = ([a, b], [c, d]) => [Math.max(a, c), Math.min(b, d)];
+
+    const [lo, hi, left, right] = [350, 1050, 30, 6];
+    // Drawn at the width it is shown at, so its text is the size of the form's.
+    let width = 640;
+    const x = (nm) =>
+      left + ((Math.min(Math.max(nm, lo), hi) - lo) / (hi - lo)) * (width - left - right);
+    const rect = ([a, b], y, h, paint) =>
+      x(b) - x(a) > 0.2
+        ? `<rect ${paint} x="${x(a).toFixed(1)}" y="${y}" ` +
+          `width="${(x(b) - x(a)).toFixed(1)}" height="${h}"></rect>`
+        : "";
+    const hatch = `gpp-hatch-${Math.random().toString(36).slice(2, 8)}`;
+
+    const render = () => {
+      width = Math.round(draw.clientWidth) || width;
+      const center = Number(input.value);
+      if (!input.value.trim() || !Number.isFinite(center)) {
+        draw.innerHTML = "";
+        note.textContent = "Give a central λ to see where the spectrum falls.";
+        return;
+      }
+      const steps = ObservationForm.#numbers(dithers.value || dithers.placeholder).filter(
+        Number.isFinite,
+      );
+      const offsets = steps.length ? steps : [0];
+      const pass = passes[filter.value];
+      const second = pass ? 2 * pass.min : Infinity;
+
+      const [top, height, pitch] = [18, 8, 13];
+      const bottom = top + (offsets.length - 1) * pitch + height;
+      let svg = pass
+        ? rect([pass.min, pass.max], top - 5, bottom - top + 10, 'class="gpp-cov-band"')
+        : "";
+      const clean = [];
+      offsets.forEach((offset, i) => {
+        const y = top + i * pitch;
+        const sign = offset > 0 ? "+" : offset < 0 ? "−" : "";
+        svg +=
+          `<text class="gpp-fig-text" x="${left - 5}" y="${y + height - 0.5}" ` +
+          `text-anchor="end">${sign}${Math.abs(offset)}</text>`;
+        chips(center + offset).forEach((range) => {
+          const good = pass ? clip(range, [pass.min, Math.min(pass.max, second)]) : range;
+          const bad = pass ? clip(range, [Math.max(pass.min, second), pass.max]) : [0, 0];
+          svg += rect(range, y, height, 'class="gpp-cov-off"');
+          svg += rect(good, y, height, 'class="gpp-cov-on"');
+          svg += rect(bad, y, height, `fill="url(#${hatch})"`);
+          if (good[1] > good[0]) clean.push(good);
+        });
+      });
+      const axis = bottom + 9;
+      svg += `<line class="gpp-fig-axis" x1="${x(lo)}" x2="${x(hi)}" y1="${axis}" y2="${axis}"></line>`;
+      for (let nm = 400; nm <= 1000; nm += 100) {
+        svg +=
+          `<line class="gpp-fig-axis" x1="${x(nm)}" x2="${x(nm)}" y1="${axis}" y2="${axis + 3}"></line>` +
+          `<text class="gpp-fig-text" x="${x(nm)}" y="${axis + 14}" text-anchor="middle">${nm}</text>`;
+      }
+      svg += `<text class="gpp-fig-text" x="${x(hi)}" y="${axis + 14}" text-anchor="end">nm</text>`;
+      const defs =
+        `<defs><pattern id="${hatch}" width="4" height="4" patternUnits="userSpaceOnUse" ` +
+        `patternTransform="rotate(45)"><rect class="gpp-cov-second" width="2" height="4"></rect></pattern></defs>`;
+      draw.innerHTML =
+        `<svg class="gpp-fig-svg" viewBox="0 0 ${width} ${axis + 18}" role="img" ` +
+        `aria-label="Where the spectrum falls on the CCDs">${defs}${svg}</svg>`;
+
+      // Under it, in words: the clean range, the gaps, the second order.
+      const parts = [];
+      if (clean.length) {
+        const from = Math.max(lo, Math.min(...clean.map((r) => r[0])));
+        const to = Math.min(hi, Math.max(...clean.map((r) => r[1])));
+        parts.push(`${Math.round(from)}–${Math.round(to)} nm`);
+      } else {
+        parts.push("nothing the filter passes");
+      }
+      const covered = ([a, b], except) =>
+        offsets.some((s, j) => j !== except && chips(center + s).some(([c, d]) => c <= a && d >= b));
+      const filled =
+        offsets.length > 1 && offsets.every((s, i) => gaps(center + s).every((g) => covered(g, i)));
+      parts.push(filled ? "the dithers fill the CCD gaps" : "the CCD gaps stay");
+      const reach = Math.max(...chips(center + Math.max(...offsets)).map((r) => r[1]));
+      if (pass && second < Math.min(reach, pass.max)) parts.push(`second order above ${second} nm`);
+      note.textContent = parts.join(" · ");
+    };
+    this.#form.addEventListener("input", render);
+    this.#form.addEventListener("change", render);
+    // Drawn again once it has a width: on reaching the page, or as it resizes.
+    if (window.ResizeObserver) {
+      // In the next frame: drawing changes its height, which the observer sees.
+      new ResizeObserver(() =>
+        requestAnimationFrame(() => {
+          if (Math.round(draw.clientWidth) !== width) render();
+        }),
+      ).observe(draw);
+    }
+    render();
+  }
+
+  /**
+   * Draw, beside the position angle of a long slit observation, the slit on the
+   * sky over the target's image: north up and east left, as wide as the FPU and
+   * turned by the angle, with a ring where the target falls at each spatial
+   * offset. Redrawn as any of them changes.
+   * @param {?Object} observation
+   * @private
+   */
+  #showSkyView(observation) {
+    const modes = observation?.observingMode ?? {};
+    const config = modes.gmosNorthLongSlit ?? modes.gmosSouthLongSlit;
+    const angle = this.#form.querySelector("#posAngleConstraintAngleInput");
+    // The position angle editor: its mode and angle, in a row of their own.
+    const row = angle?.closest(".row");
+    const holder = row?.parentElement?.parentElement;
+    if (!config || !this.#spatialOffsetsEditor || !holder) return;
+
+    // The mode above the angle on the left, the sky beside them.
+    [...row.children].forEach((col) => col.classList.replace("col-md-6", "col-12"));
+    angle.closest(".col-12")?.querySelector(".form-label")?.classList.add("d-none");
+    holder.classList.replace("mt-3", "col-lg-6");
+    const { col, draw, note } = ObservationForm.#figure("On the sky", "col-lg-6");
+    // Centred in the column, the label and the note on the image's edges.
+    [...col.children].forEach((part) => part.classList.add("gpp-sky-part"));
+    draw.classList.add("gpp-figure-sky");
+    holder.after(col);
+
+    // The target's image. Until it loads, or if it cannot, the slit is drawn on
+    // a plain background.
+    const photo = Utils.createElement("img", ["gpp-sky-photo"]);
+    photo.alt = "";
+    photo.hidden = true;
+    const showPhoto = (shown) => {
+      photo.hidden = !shown;
+      draw.classList.toggle("gpp-sky-on-photo", shown);
+    };
+    photo.addEventListener("load", () => showPhoto(true));
+    photo.addEventListener("error", () => showPhoto(false));
+    const overlay = Utils.createElement("div");
+    draw.append(photo, overlay);
+
+    const fpu = this.#form.querySelector("#fpuSelect");
+    // "LONG_SLIT_0_50" is 0.5″ wide; with no slit chosen yet, 1″.
+    const widthOf = (value) =>
+      Number(String(value ?? "").replace(/^LONG_SLIT_/, "").replace("_", ".")) || 1;
+
+    // Drawn at the size it is shown at, so its lines and text keep their size.
+    let size = 200;
+    const render = () => {
+      size = Math.round(draw.clientWidth) || size;
+      const values = this.#spatialOffsetsEditor.getValues();
+      const offsets = values.toSky
+        ? values.toSky.map(({ offset }) => [offset.p.arcseconds, offset.q.arcseconds])
+        : values.alongSlit.map(({ q }) => [0, q.arcseconds]);
+      const c = size / 2;
+      const reach = Math.max(0, ...offsets.flat().map(Math.abs));
+      const scale = (c - 16) / Math.max(10, reach * 1.25 + 3);
+      // Average parallactic and unbounded leave the angle to when it is observed.
+      const known = !angle.closest(".d-none");
+      const pa = known ? Number(angle.value) || 0 : 0;
+      const slit = Math.max(2, widthOf(fpu?.value || config.fpu) * scale);
+      const bar = [1, 2, 5, 10, 20, 30, 60].find((s) => s * scale >= 28) ?? 60;
+      const rings = offsets
+        .map(([p, q]) => `<circle class="gpp-sky-dot" cx="${c + p * scale}" cy="${c - q * scale}" r="3.5"></circle>`)
+        .join("");
+      overlay.innerHTML =
+        `<svg class="gpp-fig-svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="The slit on the sky">` +
+        `<g transform="rotate(${-pa} ${c} ${c})">` +
+        `<rect class="gpp-sky-slit${known ? "" : " gpp-sky-free"}" x="${c - slit / 2}" y="${-size}" width="${slit}" height="${3 * size}"></rect>` +
+        `${rings}</g>` +
+        `<path class="gpp-fig-axis" d="M${size - 20} ${size - 14}v-22M${size - 20} ${size - 14}h-22"></path>` +
+        `<text class="gpp-fig-text" x="${size - 20}" y="${size - 40}" text-anchor="middle">N</text>` +
+        `<text class="gpp-fig-text" x="${size - 46}" y="${size - 10}" text-anchor="end">E</text>` +
+        `<path class="gpp-fig-bar" d="M12 ${size - 14}h${bar * scale}"></path>` +
+        `<text class="gpp-fig-text" x="12" y="${size - 19}">${bar}″</text></svg>`;
+      note.textContent = known ? "" : "The angle is set when observing.";
+
+      const src = this.#skyImage(size / scale / 3600, 2 * size);
+      if (!src) {
+        photo.removeAttribute("src");
+        showPhoto(false);
+      } else if (photo.getAttribute("src") !== src) {
+        photo.src = src;
+      }
+    };
+    this.#form.addEventListener("input", render);
+    this.#form.addEventListener("change", render);
+    // Adding or removing an offset, or turning its guiding, changes no field.
+    this.#form.addEventListener("click", () => setTimeout(render));
+    // Drawn again once it has a size: on reaching the page, or as it resizes.
+    if (window.ResizeObserver) {
+      // In the next frame: drawing changes its height, which the observer sees.
+      new ResizeObserver(() =>
+        requestAnimationFrame(() => {
+          if (Math.round(draw.clientWidth) !== size) render();
+        }),
+      ).observe(draw);
+    }
+    render();
+  }
+
+  /**
+   * The image of the sky around the observation's target, from CDS hips2fits:
+   * north up, east left. DSS2, as Aladin shows on the target's page; sharper
+   * surveys, such as PanSTARRS, blot out the core of a bright star.
+   * @param {number} fieldDegrees - How much of the sky it spans, either way.
+   * @param {number} pixels - Its width and height.
+   * @returns {?string} Its URL, or null without the target's coordinates.
+   * @private
+   */
+  #skyImage(fieldDegrees, pixels) {
+    // The form's RA and Dec, or the selected target's when it does not show them.
+    const coordinate = (id, key) =>
+      ObservationForm.#sexagesimal(
+        this.#form.querySelector(`#${id}Input`)?.value || this.#target?.[key],
+      );
+    const ra = coordinate("rightAscension", "ra") * 15;
+    const dec = coordinate("declination", "dec");
+    if (!Number.isFinite(ra) || !Number.isFinite(dec)) return null;
+    const query = new URLSearchParams({
+      hips: "CDS/P/DSS2/color",
+      width: pixels,
+      height: pixels,
+      projection: "TAN",
+      fov: fieldDegrees.toFixed(5),
+      ra: ra.toFixed(6),
+      dec: dec.toFixed(6),
+      format: "jpg",
+    });
+    return `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?${query}`;
+  }
+
+  /**
+   * A sexagesimal "hh:mm:ss.s" or "±dd:mm:ss.s" as hours or degrees.
+   * @param {?string} text
+   * @returns {number} NaN when it is not one.
+   * @private
+   */
+  static #sexagesimal(text) {
+    const match = String(text ?? "")
+      .trim()
+      .match(/^([+-]?)(\d+)[:\s]+(\d+)[:\s]+(\d+(?:\.\d*)?)$/);
+    if (!match) return NaN;
+    const [, sign, units, minutes, seconds] = match;
+    const value = Number(units) + Number(minutes) / 60 + Number(seconds) / 3600;
+    return sign === "-" ? -value : value;
   }
 
   /**
@@ -899,8 +1250,8 @@ class ObservationForm {
     const dithers = this.#form.querySelector("#wavelengthDithersInput");
     if (
       dithers &&
-      ObservationForm.#numbers(dithers.value) ===
-        ObservationForm.#numbers(dithers.dataset.read)
+      ObservationForm.#numbers(dithers.value).join() ===
+        ObservationForm.#numbers(dithers.dataset.read).join()
     ) {
       formData.delete("wavelengthDithersInput");
     }
@@ -922,10 +1273,10 @@ class ObservationForm {
   }
 
   /**
-   * The numbers of a comma-separated list, so a list typed again with the same
-   * numbers ("0, 8" for "0.0, 8.0") does not read as changed.
+   * The numbers of a comma-separated list, the same however they are typed
+   * ("0, 8" and "0.0, 8.0"); what is not a number is NaN.
    * @param {?string} text
-   * @returns {string}
+   * @returns {!Array<number>}
    * @private
    */
   static #numbers(text) {
@@ -933,7 +1284,6 @@ class ObservationForm {
       .split(",")
       .map((part) => part.trim())
       .filter(Boolean)
-      .map(Number)
-      .join(",");
+      .map(Number);
   }
 }

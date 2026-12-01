@@ -1522,3 +1522,130 @@ main:has(.status-table) {
     content: none;
   }
 }
+
+/* An option of a GPP form dropdown with what it gives on its right: what a
+   filter passes, the resolution of a slit. */
+.gpp-option {
+  display: flex;
+  gap: 1rem;
+  justify-content: space-between;
+}
+
+.gpp-option-figure {
+  font-size: 0.875em;
+  opacity: 0.7;
+}
+
+/* Drawings in the GPP form: where a long slit spectrum falls on the CCDs, and
+   the slit on the sky. */
+.gpp-fig-svg {
+  display: block;
+  height: auto;
+  overflow: visible;
+  width: 100%;
+}
+
+/* The sky: the target's image, with the slit drawn over it, centred in its
+   column. Its label and note take its width, so they line up with its edges. */
+.gpp-sky-part {
+  margin-inline: auto;
+  max-width: 16rem;
+}
+
+.gpp-figure-sky {
+  aspect-ratio: 1;
+  background: var(--bs-tertiary-bg);
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--bs-border-radius);
+  overflow: hidden;
+  position: relative;
+}
+
+.gpp-sky-photo,
+.gpp-figure-sky .gpp-fig-svg {
+  height: 100%;
+  inset: 0;
+  position: absolute;
+  width: 100%;
+}
+
+.gpp-fig-text {
+  fill: var(--bs-secondary-color);
+  font-size: 0.75rem;
+}
+
+.gpp-fig-axis {
+  fill: none;
+  stroke: var(--bs-secondary-color);
+  stroke-width: 1;
+}
+
+.gpp-fig-bar {
+  stroke: var(--bs-body-color);
+  stroke-width: 2;
+}
+
+/* Lit where the filter passes the spectrum, grey where it blocks it, and
+   hatched where the second order falls on the first. */
+.gpp-cov-band {
+  fill: var(--bs-primary);
+  opacity: 0.12;
+}
+
+.gpp-cov-off {
+  fill: var(--bs-secondary-color);
+  opacity: 0.35;
+}
+
+.gpp-cov-on {
+  fill: var(--bs-primary);
+}
+
+.gpp-cov-second {
+  fill: var(--bs-warning);
+}
+
+/* Faint when the angle is left to when it is observed. */
+.gpp-sky-slit {
+  fill: var(--bs-primary);
+  opacity: 0.45;
+}
+
+.gpp-sky-slit.gpp-sky-free {
+  opacity: 0.2;
+}
+
+.gpp-sky-dot {
+  fill: var(--bs-body-color);
+  stroke: var(--bs-body-bg);
+  stroke-width: 1.5;
+}
+
+/* Over the image, which is dark in either theme: light lines, outlined so
+   they show on a bright galaxy too, and rings that leave the target in view. */
+.gpp-sky-on-photo .gpp-fig-svg {
+  filter: drop-shadow(0 0 1px #000);
+}
+
+.gpp-sky-on-photo .gpp-fig-text {
+  fill: #fff;
+}
+
+.gpp-sky-on-photo .gpp-fig-axis,
+.gpp-sky-on-photo .gpp-fig-bar {
+  stroke: #fff;
+}
+
+.gpp-sky-on-photo .gpp-sky-slit {
+  opacity: 0.3;
+}
+
+.gpp-sky-on-photo .gpp-sky-slit.gpp-sky-free {
+  opacity: 0.15;
+}
+
+.gpp-sky-on-photo .gpp-sky-dot {
+  fill: none;
+  r: 6px;
+  stroke: #fff;
+}

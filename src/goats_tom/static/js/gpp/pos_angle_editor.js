@@ -64,15 +64,16 @@ class PosAngleEditor {
 
     if (!showAngle) angleField.classList.add("d-none");
 
-    // Update flip hint when angle changes, wrap value between 0-360.
-    angleField.querySelector("input")?.addEventListener("input", (e) => {
-      let val = parseFloat(e.target.value);
-      if (!isNaN(val)) {
-        // Wrap around: 361 → 1, -1 → 359.
-        val = ((val % 360) + 360) % 360;
-        e.target.value = val;
-      }
+    // The flip hint follows the angle as it is typed. The angle is wrapped into
+    // 0–360 (361 → 1, -1 → 359) only once entered, so a negative one can be typed.
+    const angleInput = angleField.querySelector("input");
+    angleInput?.addEventListener("input", (e) => {
+      const val = parseFloat(e.target.value);
       this.#updateFlipHint(angleField, isNaN(val) ? 0 : val);
+    });
+    angleInput?.addEventListener("change", (e) => {
+      const val = parseFloat(e.target.value);
+      if (!isNaN(val)) e.target.value = ((val % 360) + 360) % 360;
     });
 
     // Toggle angle field and flip hint on mode change.
@@ -103,7 +104,7 @@ class PosAngleEditor {
    * @returns {string}
    */
   #calcFlipHint(degrees) {
-    return `Flipped to ${((+degrees + 180) % 360).toFixed(2)}°`;
+    return `Flipped to ${((((+degrees + 180) % 360) + 360) % 360).toFixed(2)}°`;
   }
 
   /**

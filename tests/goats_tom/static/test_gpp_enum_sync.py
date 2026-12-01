@@ -105,6 +105,23 @@ def test_lookup_matches_the_schema(lookup: str, enum_class: type[Enum]) -> None:
     assert set(_lookup_keys("lookups.js", lookup)) == {e.value for e in enum_class}
 
 
+@pytest.mark.parametrize(
+    "lookup, enum_class",
+    [
+        ("gmosNorthGratingCoverage", enums.GmosNorthGrating),
+        ("gmosSouthGratingCoverage", enums.GmosSouthGrating),
+        # One table for both sites: a grating dithers the same in either.
+        ("gmosDefaultWavelengthDither", enums.GmosNorthGrating),
+        ("gmosDefaultWavelengthDither", enums.GmosSouthGrating),
+    ],
+)
+def test_every_grating_is_known(lookup: str, enum_class: type[Enum]) -> None:
+    """Test that a table by grating knows every grating GPP defines, by name."""
+    assert set(_lookup_keys("lookups.js", lookup)) == {
+        e.value.split("_")[0] for e in enum_class
+    }
+
+
 def test_brightness_bands_match_the_schema() -> None:
     """Test that the brightness editor offers every band GPP defines."""
     bands = _array_values(

@@ -1,0 +1,1 @@
+Added display of coverage and slit on the sky in the GPP form
