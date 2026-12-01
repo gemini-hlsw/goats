@@ -1170,6 +1170,9 @@ const R400_WAVELENGTHS = {
   RG780: [780, 1030, 764],
 };
 
+/** The resolution GPP rates the R400 at with each slit. */
+const R400_RESOLUTIONS = { LONG_SLIT_0_50: 1918, LONG_SLIT_1_00: 959 };
+
 /** The slits of the R400 in long slit, as GPP labels them. */
 const R400_SLITS = { LONG_SLIT_0_50: '0.50"', LONG_SLIT_1_00: '1.0"' };
 
@@ -1182,6 +1185,7 @@ const configOption = (fpu, filter, grating = "R400_G5310", arm = "gmosNorth") =>
     wavelengthMin: { nanometers: min },
     wavelengthMax: { nanometers: max },
     wavelengthOptimal: { nanometers: optimal },
+    resolution: R400_RESOLUTIONS[fpu],
     [arm]: { fpu, grating, filter },
   };
 };
@@ -1557,4 +1561,200 @@ test("a new long slit observation leaves the spatial offsets to GPP until they a
   type(row.querySelectorAll("input")[1], "20");
 
   expect(JSON.parse(form.getData().get("spatialOffsets")).alongSlit[1].q.arcseconds).toBe(20);
+});
+
+/** A drawing of the form, by its label: its column and the line under it. */
+function figure(document, labelText) {
+  const label = [...document.querySelectorAll("div.form-label")].find(
+    (div) => div.textContent === labelText,
+  );
+  const col = label?.parentElement;
+  return col && { col, svg: col.querySelector("svg"), note: col.querySelector(".form-text").textContent };
+}
+
+/** Change a field as the user does, the event reaching the whole form. */
+function change(control, value) {
+  control.value = value;
+  control.dispatchEvent(new control.ownerDocument.defaultView.Event("change", { bubbles: true }));
+}
+
+test("a new long slit observation shows where its spectrum falls on the CCDs, under its wavelengths", async () => {
+  const { dithers } = await renderNewLongSlit();
+  const coverage = figure(dithers.ownerDocument, "Coverage");
+
+  expect(coverage.col.previousElementSibling).toBe(dithers.closest(".col-lg-6"));
+  expect(coverage.svg.querySelectorAll(".gpp-cov-on")).toHaveLength(3 * 3 - 3);
+  expect(coverage.note).toBe(
+    "520–720 nm · the dithers fill the CCD gaps · second order above 720 nm",
+  );
+});
+
+test("the coverage follows the filter, the central λ and the dithers", async () => {
+  const { filter, wavelength, dithers } = await renderNewLongSlit();
+  const note = () => figure(filter.ownerDocument, "Coverage").note;
+
+  change(filter, "CA_T");
+  expect(note()).toBe("780–933 nm · the dithers fill the CCD gaps");
+
+  // Undithered, the first CCD ends at 778 nm and the second starts at 783.
+  change(dithers, "0");
+  expect(note()).toBe("783–933 nm · the CCD gaps stay");
+
+  change(wavelength, "");
+  expect(note()).toBe("Give a central λ to see where the spectrum falls.");
+  expect(figure(filter.ownerDocument, "Coverage").svg).toBeNull();
+});
+
+test("an existing observation shows no coverage, as GOATS does not know what its filter passes", async () => {
+  const document = await renderExistingLongSlit("OG515");
+
+  expect(figure(document, "Coverage")).toBeUndefined();
+});
+
+test("a long slit observation shows its slit on the sky, beside the position angle", async () => {
+  const document = await renderExistingLongSlit();
+  const sky = figure(document, "On the sky");
+  const angle = document.getElementById("posAngleConstraintAngleInput");
+
+  expect(sky.col.previousElementSibling.contains(angle)).toBe(true);
+  expect(sky.svg.querySelectorAll(".gpp-sky-dot")).toHaveLength(3);
+
+  change(document.getElementById("posAngleConstraintModeSelect"), "FIXED");
+  change(angle, "30");
+  expect(figure(document, "On the sky").svg.querySelector("[transform]").getAttribute("transform"))
+    .toBe("rotate(-30 100 100)");
+});
+
+test("the slit on the sky is faint while its angle is left to when it is observed", async () => {
+  const document = await renderExistingLongSlit();
+
+  change(document.getElementById("posAngleConstraintModeSelect"), "AVERAGE_PARALLACTIC");
+  const sky = figure(document, "On the sky");
+
+  expect(sky.svg.querySelector(".gpp-sky-slit").classList.contains("gpp-sky-free")).toBe(true);
+  expect(sky.note).toBe("The angle is set when observing.");
+});
+
+test("the sky shows a dot for each spatial offset, added or removed", async () => {
+  const document = await renderExistingLongSlit();
+  const list = document.getElementById("spatial-offsets-list");
+  const add = [...list.parentElement.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("Add"),
+  );
+  const dots = () => figure(document, "On the sky").svg.querySelectorAll(".gpp-sky-dot");
+
+  add.click();
+  await new Promise((resolve) => setTimeout(resolve));
+
+  expect(dots()).toHaveLength(4);
+});
+
+test("an imaging observation has no slit to show on the sky", async () => {
+  const window = buildWindow();
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: observationIn("GMOS_NORTH_IMAGING"),
+    fieldOptions: await enumFieldOptions(window),
+  });
+
+  expect(figure(window.document, "On the sky")).toBeUndefined();
+});
+
+test("the sky is drawn over the target's image, from the survey Aladin shows", async () => {
+  const document = await renderExistingLongSlit();
+  const src = new URL(document.querySelector(".gpp-sky-photo").getAttribute("src"));
+
+  expect(src.origin + src.pathname).toBe(
+    "https://alasky.cds.unistra.fr/hips-image-services/hips2fits",
+  );
+  expect(Object.fromEntries(src.searchParams)).toMatchObject({
+    hips: "CDS/P/DSS2/color",
+    ra: "150.000000",
+    dec: "20.000000",
+  });
+});
+
+test("the sky image follows the target's coordinates as they are changed", async () => {
+  const document = await renderExistingLongSlit();
+  const ra = () =>
+    new URL(document.querySelector(".gpp-sky-photo").getAttribute("src")).searchParams.get("ra");
+
+  change(document.getElementById("rightAscensionInput"), "11:00:00.000");
+
+  expect(ra()).toBe("165.000000");
+});
+
+test("a new long slit observation leaves its position angle unconstrained, as GPP does", async () => {
+  const { wavelength } = await renderNewLongSlit();
+  const document = wavelength.ownerDocument;
+  const mode = document.getElementById("posAngleConstraintModeSelect");
+
+  expect(mode.selectedOptions[0].textContent).toBe("Unconstrained");
+  expect(figure(document, "On the sky").note).toBe("The angle is set when observing.");
+});
+
+/** A position angle editor in the given mode, at the given angle. */
+function renderPosAngle(mode, degrees) {
+  const window = buildWindow();
+  const parent = window.document.getElementById("form");
+  new (window.eval("PosAngleEditor"))(parent, {
+    meta: window.eval("POS_ANGLE_FIELD"),
+    data: { mode, angle: { degrees } },
+  });
+  return {
+    angle: window.document.getElementById("posAngleConstraintAngleInput"),
+    hint: () => parent.querySelector(".form-text")?.textContent,
+  };
+}
+
+test("a negative angle can be typed, and is wrapped into 0–360 once entered", () => {
+  const { angle } = renderPosAngle("FIXED", 0);
+
+  for (const typed of ["-", "-1", "-15"]) typeIn(angle, typed);
+  expect(angle.value).toBe("-15");
+
+  change(angle, angle.value);
+  expect(angle.value).toBe("345");
+});
+
+test("an angle allowed to flip says the angle flipped, a negative one too", () => {
+  const { angle, hint } = renderPosAngle("ALLOW_FLIP", 30);
+
+  expect(hint()).toBe("Flipped to 210.00°");
+
+  typeIn(angle, "-200");
+  expect(hint()).toBe("Flipped to 340.00°");
+});
+
+test("a new long slit observation lists what each filter passes and each slit resolves, once opened", async () => {
+  const { filter, fpu } = await renderNewLongSlit();
+  const opened = (select) => {
+    select.tomselect.refreshOptions(true);
+    const options = [...select.tomselect.dropdown_content.querySelectorAll(".option")];
+    select.tomselect.close();
+    return options.map((option) =>
+      [...option.querySelectorAll("span")].map((span) => span.textContent),
+    );
+  };
+
+  expect(opened(filter)).toEqual([
+    ["None", "360–1030 nm"],
+    ["GG455", "460–1030 nm"],
+    ["CaT", "780–933 nm"],
+    ["RG780", "780–1030 nm"],
+  ]);
+  expect(opened(fpu).slice(1)).toEqual([
+    ["Longslit 0.50 arcsec", "λ/Δλ 1918"],
+    ["Longslit 1.00 arcsec", "λ/Δλ 959"],
+  ]);
+  expect(filter.tomselect.control.querySelector(".item").textContent).toBe("None");
+});
+
+test("the slit stays outlined until one is chosen, drawn as it is with Tom Select", async () => {
+  const { fpu } = await renderNewLongSlit();
+
+  expect(fpu.tomselect.wrapper.classList.contains("border-danger")).toBe(true);
+
+  fpu.tomselect.setValue("LONG_SLIT_1_00");
+
+  expect(fpu.tomselect.wrapper.classList.contains("border-danger")).toBe(false);
 });

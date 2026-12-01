@@ -346,10 +346,10 @@ const POS_ANGLE_FIELD = {
   handler: "handlePosAngleConstraint",
   options: [
     { labelText: "Fixed", value: "FIXED" },
-    { labelText: "Allow 180° Flip", value: "ALLOW_FLIP" },
+    { labelText: "Allow 180° flip", value: "ALLOW_FLIP" },
     { labelText: "Average Parallactic", value: "AVERAGE_PARALLACTIC" },
     { labelText: "Parallactic Override", value: "PARALLACTIC_OVERRIDE" },
-    { labelText: "Unbounded", value: "UNBOUNDED" },
+    { labelText: "Unconstrained", value: "UNBOUNDED" },
   ],
   element: "select",
   value: "FIXED",

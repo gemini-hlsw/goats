@@ -265,6 +265,36 @@ class Lookups {
     R150: 20,
   };
 
+  /**
+   * What each GMOS-N grating spreads over the three CCDs at once, in nm
+   * (lucuma-core, `simultaneousCoverage`).
+   */
+  static gmosNorthGratingCoverage = {
+    B1200: 164,
+    R831: 235,
+    R600: 328,
+    B480: 390,
+    R400: 472,
+    R150: 1219,
+  };
+
+  /** The same for GMOS-S. */
+  static gmosSouthGratingCoverage = {
+    B1200: 159,
+    R831: 230,
+    R600: 318,
+    B480: 390,
+    R400: 462,
+    R150: 1190,
+  };
+
+  /**
+   * GMOS' three Hamamatsu CCDs along the spectrum, and the gap between two of
+   * them, in unbinned pixels (DRAGONS, `tile_gaps`).
+   */
+  static gmosNorthCcds = { chip: 2048, gap: 67 };
+  static gmosSouthCcds = { chip: 2048, gap: 61 };
+
   /** Short names, as Explore shows them in its configuration tables. */
   static instrumentShortName = {
     GMOS_SOUTH: "GMOS-S",

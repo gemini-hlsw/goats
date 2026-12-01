@@ -481,6 +481,12 @@ class GPPModel {
         ),
       ];
       fieldOptions.filterWavelengths = filterWavelengths;
+      // The resolution each slit gives with the grating, as GPP rates it.
+      fieldOptions.fpuResolutions = Object.fromEntries(
+        matching
+          .filter((o) => o.resolution != null)
+          .map((o) => [arm(o).fpu, o.resolution]),
+      );
       // What GPP dithers by when none is given, which depends on the grating alone.
       const dither = Lookups.gmosDefaultWavelengthDither[grating.split("_")[0]];
       if (dither != null) fieldOptions.defaultWavelengthDithers = [0, dither, -dither];
@@ -503,8 +509,9 @@ class GPPModel {
           // so the observation starts on the range GPP itself defaults to.
           elevationRange: { airMass: { min: 1.0, max: 2.0 } },
         },
-        // Likewise for the position angle: fixed at zero until told otherwise.
-        posAngleConstraint: { mode: "FIXED", angle: { degrees: 0 } },
+        // Likewise for the position angle: unbounded, as GPP starts every
+        // observation but MOS (lucuma-odb, `defaultPosAngleConstraintMode`).
+        posAngleConstraint: { mode: "UNBOUNDED", angle: { degrees: 0 } },
         // What GPP gives a new observation, rather than the first option.
         priority: "MEDIUM",
         schedulingConstraints: {
