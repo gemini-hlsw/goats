@@ -716,7 +716,7 @@ test("read-only spatial offsets cannot be edited", () => {
   controls.forEach((control) => expect(control.disabled).toBe(true));
 });
 
-test("a long slit form submits its spatial offsets", async () => {
+test("a long slit form submits its spatial offsets once changed", async () => {
   const window = buildWindow();
   const ObservationForm = window.eval("ObservationForm");
   const form = new ObservationForm(window.document.getElementById("form"), {
@@ -730,13 +730,15 @@ test("a long slit form submits its spatial offsets", async () => {
     },
     fieldOptions: await enumFieldOptions(window),
   });
+  const third = window.document.querySelectorAll("#spatial-offsets-list > div")[2];
+  type(third.querySelectorAll("input")[1], "-10");
 
   expect(JSON.parse(form.getData().get("spatialOffsets"))).toEqual({
     offsetMode: "NOD_ALONG_SLIT",
     alongSlit: [
       { q: { arcseconds: 0 }, guiding: "ENABLED" },
       { q: { arcseconds: 15 }, guiding: "ENABLED" },
-      { q: { arcseconds: -15 }, guiding: "DISABLED" },
+      { q: { arcseconds: -10 }, guiding: "DISABLED" },
     ],
   });
 });
@@ -1231,7 +1233,7 @@ test("a new long slit observation shows the λ dithers GPP takes by default, wit
 
   expect(dithers.value).toBe("");
   expect(dithers.placeholder).toBe("0.0, 8.0, -8.0");
-  expect(form.getData().get("wavelengthDithersInput")).toBe("");
+  expect(form.getData().has("wavelengthDithersInput")).toBe(false);
 });
 
 test.each([
@@ -1287,4 +1289,69 @@ test("a new observation opens its black body at the temperature suggested", asyn
   const { form } = await renderNewLongSlit();
 
   expect(form.getData().get("sedBlackBodyTempK")).toBe("10000");
+});
+
+/** An existing long slit observation with the λ dithers GPP has, and its offsets. */
+async function renderLongSlitWithDithers(nanometers) {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const observation = longSlit("OG515");
+  Object.assign(observation.observingMode.gmosNorthLongSlit, {
+    wavelengthDithers: nanometers.map((value) => ({ nanometers: value })),
+    defaultTelescopeConfigs: alongSlit([0, 15, -15]),
+  });
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    fieldOptions: await enumFieldOptions(window),
+  });
+  return { window, form, dithers: window.document.getElementById("wavelengthDithersInput") };
+}
+
+test("an untouched update sends neither the λ dithers nor the spatial offsets, so GPP keeps them", async () => {
+  const { form } = await renderLongSlitWithDithers([0, 8, -8]);
+  const data = form.getData();
+
+  expect(data.has("wavelengthDithersInput")).toBe(false);
+  expect(data.has("spatialOffsets")).toBe(false);
+});
+
+test("the λ dithers are shown as GPP has them, not rounded", async () => {
+  const { dithers } = await renderLongSlitWithDithers([0, 1.25, -1.25]);
+
+  expect(dithers.value).toBe("0.0, 1.25, -1.25");
+});
+
+test("λ dithers typed again with the same numbers are not sent", async () => {
+  const { form, dithers } = await renderLongSlitWithDithers([0, 8, -8]);
+
+  typeIn(dithers, "0, 8, -8");
+
+  expect(form.getData().has("wavelengthDithersInput")).toBe(false);
+});
+
+test("changed λ dithers are sent as typed", async () => {
+  const { form, dithers } = await renderLongSlitWithDithers([0, 8, -8]);
+
+  typeIn(dithers, "0, 1.25, -1.25");
+
+  expect(form.getData().get("wavelengthDithersInput")).toBe("0, 1.25, -1.25");
+});
+
+test("cleared λ dithers are sent empty, so GPP goes back to its own", async () => {
+  const { form, dithers } = await renderLongSlitWithDithers([0, 1.25, -1.25]);
+
+  typeIn(dithers, "");
+
+  expect(form.getData().get("wavelengthDithersInput")).toBe("");
+});
+
+test("a new long slit observation leaves the spatial offsets to GPP until they are changed", async () => {
+  const { form, wavelength } = await renderNewLongSlit();
+  expect(form.getData().has("spatialOffsets")).toBe(false);
+
+  const document = wavelength.ownerDocument;
+  const row = document.querySelectorAll("#spatial-offsets-list > div")[1];
+  type(row.querySelectorAll("input")[1], "20");
+
+  expect(JSON.parse(form.getData().get("spatialOffsets")).alongSlit[1].q.arcseconds).toBe(20);
 });

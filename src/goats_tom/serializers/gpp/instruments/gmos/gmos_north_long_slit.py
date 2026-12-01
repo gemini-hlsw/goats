@@ -73,8 +73,12 @@ class GMOSNorthLongSlitSerializer(_BaseGMOSSerializer):
         if (cw := data.get("centralWavelengthInput")) is not None:
             result["centralWavelength"] = {"nanometers": cw}
 
-        if (wd := data.get("wavelengthDithersInput")) is not None:
-            result["explicitWavelengthDithers"] = [{"nanometers": v} for v in wd]
+        # Left out, GPP keeps the dithers it has; cleared, it goes back to its own.
+        if "wavelengthDithersInput" in data:
+            wd = data["wavelengthDithersInput"]
+            result["explicitWavelengthDithers"] = (
+                [{"nanometers": v} for v in wd] if wd else None
+            )
 
         if self._telescope_configs_serializer is not None:
             result["explicitTelescopeConfigs"] = (

@@ -16,6 +16,8 @@ class ObservationForm {
   #finderChartEditor;
   #offsetVariantEditor;
   #spatialOffsetsEditor;
+  /** The spatial offsets as the form opened with them, to send them only once changed. */
+  #spatialOffsetsRead = null;
 
   /** ToO activations GPP runs uninterrupted, fixing the scheduling mode. */
   static #UNINTERRUPTIBLE_ACTIVATIONS = ["RAPID", "INTERRUPTING"];
@@ -125,11 +127,19 @@ class ObservationForm {
           labelText: meta.labelText,
           readOnly: this.#readOnly,
         });
+        this.#spatialOffsetsRead = JSON.stringify(this.#spatialOffsetsEditor.getValues());
         return [div];
       },
       handleWavelengthDithersList: (meta, raw) => {
-        const values = raw?.map((o) => o.nanometers.toFixed(1)) ?? [];
-        return [this.#createFormField({ ...meta, value: values.join(", ") })];
+        // Exactly as GPP has them, not rounded; whole numbers keep one decimal.
+        const values = (raw ?? []).map(({ nanometers }) => {
+          const value = Number(nanometers);
+          return Number.isInteger(value) ? value.toFixed(1) : String(value);
+        });
+        const field = this.#createFormField({ ...meta, value: values.join(", ") });
+        const input = field.querySelector("input");
+        if (input) input.dataset.read = values.join(", ");
+        return [field];
       },
       handleScienceBand: (meta, raw) => {
         const div = Utils.createElement("div", "col-lg-6");
@@ -344,6 +354,7 @@ class ObservationForm {
     // later long-slit form would still submit the previous offset variant.
     this.#offsetVariantEditor = null;
     this.#spatialOffsetsEditor = null;
+    this.#spatialOffsetsRead = null;
   }
 
   /**
@@ -875,12 +886,25 @@ class ObservationForm {
       );
     }
 
+    // λ dithers and spatial offsets are sent only when the user changed them.
+    // Left as read, GPP keeps what it has, its own defaults included, rather than
+    // storing them as the observation's own, which Explore shows as customized.
+    // λ dithers cleared are sent empty, so GPP goes back to its own.
+    const dithers = this.#form.querySelector("#wavelengthDithersInput");
+    if (
+      dithers &&
+      ObservationForm.#numbers(dithers.value) ===
+        ObservationForm.#numbers(dithers.dataset.read)
+    ) {
+      formData.delete("wavelengthDithersInput");
+    }
+
     // Long slit spatial offsets: a list per offset mode, sent the same way.
     if (this.#spatialOffsetsEditor) {
-      formData.append(
-        "spatialOffsets",
-        JSON.stringify(this.#spatialOffsetsEditor.getValues()),
-      );
+      const offsets = JSON.stringify(this.#spatialOffsetsEditor.getValues());
+      if (offsets !== this.#spatialOffsetsRead) {
+        formData.append("spatialOffsets", offsets);
+      }
     }
 
     toAdd.forEach((item, index) => {
@@ -889,5 +913,21 @@ class ObservationForm {
     });
 
     return formData;
+  }
+
+  /**
+   * The numbers of a comma-separated list, so a list typed again with the same
+   * numbers ("0, 8" for "0.0, 8.0") does not read as changed.
+   * @param {?string} text
+   * @returns {string}
+   * @private
+   */
+  static #numbers(text) {
+    return String(text ?? "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map(Number)
+      .join(",");
   }
 }
