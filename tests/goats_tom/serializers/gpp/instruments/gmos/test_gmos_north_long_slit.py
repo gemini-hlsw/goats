@@ -131,3 +131,40 @@ def test_to_pydantic_outputs_valid_model(mocker) -> None:
             ]
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("input_data", "expected"),
+    [
+        ({}, {}),
+        ({"wavelengthDithersInput": ""}, {"explicitWavelengthDithers": None}),
+        ({"wavelengthDithersInput": ","}, {"explicitWavelengthDithers": None}),
+        (
+            {"wavelengthDithersInput": "0, 1.25, -1.25"},
+            {
+                "explicitWavelengthDithers": [
+                    {"nanometers": 0.0},
+                    {"nanometers": 1.25},
+                    {"nanometers": -1.25},
+                ]
+            },
+        ),
+    ],
+)
+def test_wavelength_dithers_left_out_cleared_or_given(
+    input_data: dict[str, str], expected: dict
+) -> None:
+    """Left out, GPP keeps the dithers; cleared, it goes back to its own."""
+    serializer = GMOSNorthLongSlitSerializer(data=input_data)
+    assert serializer.is_valid(), serializer.errors
+    assert (serializer.format_gpp() or {}) == expected
+
+
+def test_cleared_wavelength_dithers_reach_gpp_as_null() -> None:
+    """An explicit None survives into the GPP input, so GPP receives null."""
+    serializer = GMOSNorthLongSlitSerializer(data={"wavelengthDithersInput": ""})
+    assert serializer.is_valid(), serializer.errors
+    model = serializer.to_pydantic()
+    assert model.model_dump(by_alias=True, exclude_unset=True) == {
+        "explicitWavelengthDithers": None
+    }
