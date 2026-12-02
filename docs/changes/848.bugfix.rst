@@ -1,0 +1,1 @@
+Fixed the GPP form offering every filter when the B1200 grating was selected
