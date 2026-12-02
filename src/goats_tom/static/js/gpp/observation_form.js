@@ -20,6 +20,9 @@ class ObservationForm {
   #spatialOffsetsRead = null;
   /** The fields left as they are because GPP did not give their choices. */
   #missingChoices = [];
+  #brightnessesEditor = null;
+  /** The brightnesses as the form opened with them, to send them only once changed. */
+  #brightnessesRead = null;
 
   /** ToO activations GPP runs uninterrupted, fixing the scheduling mode. */
   static #UNINTERRUPTIBLE_ACTIVATIONS = ["RAPID", "INTERRUPTING"];
@@ -108,12 +111,13 @@ class ObservationForm {
         // Without the bands and units GPP accepts, they stay as they are.
         const missing = !bands?.length || !units?.length;
         if (missing && !this.#readOnly) this.#missingChoices.push("Brightnesses");
-        new BrightnessesEditor(div, {
+        this.#brightnessesEditor = new BrightnessesEditor(div, {
           data: raw ?? [],
           bands,
           units,
           readOnly: this.#readOnly || missing,
         });
+        this.#brightnessesRead = JSON.stringify(this.#brightnessesEditor.getValues());
         return [div];
       },
       handleSchedulingWindowsInputs: (meta, raw) => {
@@ -759,6 +763,8 @@ class ObservationForm {
     this.#spatialOffsetsEditor = null;
     this.#spatialOffsetsRead = null;
     this.#missingChoices = [];
+    this.#brightnessesEditor = null;
+    this.#brightnessesRead = null;
   }
 
   /**
@@ -1281,6 +1287,17 @@ class ObservationForm {
     for (const id of ["filterSelect", "fpuSelect"]) {
       const control = this.#form.querySelector(`#${id}`);
       if (control && control.value === control.dataset.read) formData.delete(id);
+    }
+
+    // The brightnesses likewise: sent, they replace GPP's, with the errors
+    // GOATS does not read.
+    if (
+      this.#brightnessesEditor &&
+      JSON.stringify(this.#brightnessesEditor.getValues()) === this.#brightnessesRead
+    ) {
+      for (const key of [...formData.keys()]) {
+        if (key.startsWith("brightness")) formData.delete(key);
+      }
     }
 
     // Calibrations are read-only except for the State field, so flag the request

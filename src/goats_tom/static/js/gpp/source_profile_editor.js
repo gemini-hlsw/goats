@@ -59,6 +59,17 @@ class SourceProfileEditor {
     parentElement.appendChild(this.#container);
     if (notSupported) {
       this.#renderUnsupportedWarning(data);
+      // A band normalized point source's brightnesses are edited apart from its
+      // SED: sent with the profile alone, GPP keeps the SED it has.
+      if (hasProfile && profileData.bandNormalized) {
+        const input = Utils.createElement("input");
+        input.type = "hidden";
+        input.id = "sedProfileTypeSelect";
+        input.name = "sedProfileTypeSelect";
+        input.value = profileKey;
+        input.disabled = this.#readOnly;
+        this.#container.appendChild(input);
+      }
       return;
     }
     // Build form layout.

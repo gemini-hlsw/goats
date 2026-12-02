@@ -211,10 +211,10 @@ class BrightnessesEditor {
     const cols = this.#table.querySelectorAll('[data-role="brightness-col"]');
     return Array.from(cols)
       .map((col) => {
-        const band = col.querySelector('select[name="brightnessBand"]')?.value ?? "";
-        const units = col.querySelector('select[name="brightnessUnits"]')?.value ?? "";
+        const band = col.querySelector('select[name^="brightnessBandSelect"]')?.value ?? "";
+        const units = col.querySelector('select[name^="brightnessUnitsSelect"]')?.value ?? "";
         const valueStr =
-          col.querySelector('input[name="brightnessValue"]')?.value ?? "";
+          col.querySelector('input[name^="brightnessValueInput"]')?.value ?? "";
         const value = parseFloat(valueStr);
         return { band, units, value };
       })
