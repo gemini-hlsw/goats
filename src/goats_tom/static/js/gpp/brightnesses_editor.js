@@ -17,8 +17,8 @@ class BrightnessesEditor {
    * @param {Object=} options - Optional configuration.
    * @param {Array<{band:string,value:string,units:string}>} [options.data] -
    *   Initial brightness payload. If omitted, starts empty (editable mode will add a blank row).
-   * @param {string[]} [options.bands] - Optional default band choices if no data is given.
-   * @param {string[]} [options.units] - Optional default unit choices if no data is given.
+   * @param {string[]} [options.bands] - The bands GPP accepts.
+   * @param {string[]} [options.units] - The units GPP accepts.
    * @param {boolean} [options.readOnly=false] - Whether the editor should start in readonly mode.
    */
   constructor(parentElement, options = {}) {
@@ -28,40 +28,9 @@ class BrightnessesEditor {
 
     this.#readOnly = options.readOnly ?? false;
 
-    // Default bands/units.
-    // FIXME: This should come from gpp-client in the future.
-    this.#bands = options.bands ?? [
-      "SLOAN_U",
-      "SLOAN_G",
-      "SLOAN_R",
-      "SLOAN_I",
-      "SLOAN_Z",
-      "U",
-      "B",
-      "V",
-      "R",
-      "I",
-      "Y",
-      "J",
-      "H",
-      "K",
-      "L",
-      "M",
-      "N",
-      "Q",
-      "AP",
-      "GAIA",
-      "GAIA_BP",
-      "GAIA_RP",
-    ];
-    this.#units = options.units ?? [
-      "VEGA_MAGNITUDE",
-      "AB_MAGNITUDE",
-      "JANSKY",
-      "W_PER_M_SQUARED_PER_UM",
-      "ERG_PER_S_PER_CM_SQUARED_PER_A",
-      "ERG_PER_S_PER_CM_SQUARED_PER_HZ",
-    ];
+    // What GPP accepts.
+    this.#bands = options.bands ?? [];
+    this.#units = options.units ?? [];
 
     this.#container = Utils.createElement("div", "mb-3");
     this.#table = Utils.createElement("div", ["row", "g-3"]);
@@ -215,7 +184,12 @@ class BrightnessesEditor {
     select.name = id;
     select.id = id;
 
-    options.forEach((opt) => {
+    // Keep a stored value the choices do not carry, as the form does.
+    const items =
+      selectedValue && !options.includes(selectedValue)
+        ? [selectedValue, ...options]
+        : options;
+    items.forEach((opt) => {
       const optionEl = Utils.createElement("option");
       optionEl.value = opt;
       optionEl.textContent = labels[opt] ?? opt;

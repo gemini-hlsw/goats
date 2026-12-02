@@ -25,13 +25,17 @@ const SCRIPTS = [
   "gpp/gpp.js",
 ];
 
-/** What the enums endpoint serves for the scheduling choices and GMOS-N filters. */
+/** What the enums endpoint serves: a choice for each field that asks GPP. */
 const ENUMS = {
   priority: ["LOW", "MEDIUM", "HIGH"],
   tooActivation: ["NONE", "RAPID", "INTERRUPTING"],
   schedulingMode: ["UNCONSTRAINED", "NO_SPLITTING", "UNINTERRUPTIBLE"],
   imageQuality: ["POINT_THREE"],
-  gmosNorthFilter: ["G_PRIME", "R_PRIME", "OG515", "G_PRIME_OG515"],
+  cloudExtinction: ["POINT_THREE"],
+  skyBackground: ["DARK"],
+  waterVapor: ["MEDIAN"],
+  band: ["V", "J"],
+  brightnessUnits: ["VEGA_MAGNITUDE", "AB_MAGNITUDE"],
 };
 
 function buildWindow() {
@@ -886,69 +890,6 @@ test.each([
   expect(select.value).toBe(filter ?? "");
 });
 
-test("an existing observation offers the filters GPP serves, named by Lookups or else by their own name", async () => {
-  const window = buildWindow();
-  const ObservationForm = window.eval("ObservationForm");
-  // A filter GPP adds and GOATS has no name for yet still shows, readably.
-  const served = { ...ENUMS, gmosNorthFilter: [...ENUMS.gmosNorthFilter, "NEW_FILTER"] };
-  const model = new (window.eval("GPPModel"))({ api: { get: async () => served } });
-  await model.fetchEnums();
-  const fieldOptions = model.enumFieldOptions();
-  new ObservationForm(window.document.getElementById("form"), {
-    observation: {
-      priority: "MEDIUM",
-      schedulingConstraints: { tooActivation: "NONE", schedulingMode: "UNCONSTRAINED" },
-      observingMode: {
-        mode: "GMOS_NORTH_LONG_SLIT",
-        gmosNorthLongSlit: { grating: "R400_G5310", filter: "NEW_FILTER" },
-      },
-    },
-    fieldOptions,
-  });
-  const select = window.document.getElementById("filterSelect");
-
-  expect([...select.options].map((option) => option.textContent)).toEqual([
-    "None", "g", "r", "OG515", "g+OG515", "New Filter",
-  ]);
-  expect(select.selectedOptions[0].textContent).toBe("New Filter");
-});
-
-test("an observation with no filters served falls back to the ones the form ships with", async () => {
-  const window = buildWindow();
-  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
-    observation: observationIn("GMOS_NORTH_LONG_SLIT"),
-  });
-  const select = window.document.getElementById("filterSelect");
-
-  const offered = [...select.options].map((option) => option.textContent);
-
-  expect(offered.slice(0, 4)).toEqual(["None", "g", "r", "i"]);
-  expect(offered).toHaveLength(1 + 28);
-});
-
-test("an existing observation offers the FPUs GPP serves, named by Lookups", async () => {
-  const window = buildWindow();
-  const served = { ...ENUMS, gmosNorthBuiltinFpu: ["LONG_SLIT_0_50", "LONG_SLIT_1_00"] };
-  const model = new (window.eval("GPPModel"))({ api: { get: async () => served } });
-  await model.fetchEnums();
-  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
-    observation: observationIn("GMOS_NORTH_LONG_SLIT", {
-      observingMode: {
-        mode: "GMOS_NORTH_LONG_SLIT",
-        gmosNorthLongSlit: { grating: "R400_G5310", fpu: "LONG_SLIT_1_00" },
-      },
-    }),
-    fieldOptions: model.enumFieldOptions(),
-  });
-  const select = window.document.getElementById("fpuSelect");
-
-  expect([...select.options].map((option) => option.textContent)).toEqual([
-    "Longslit 0.50 arcsec",
-    "Longslit 1.00 arcsec",
-  ]);
-  expect(select.selectedOptions[0].textContent).toBe("Longslit 1.00 arcsec");
-});
-
 test("a black body's temperature is in kelvin", async () => {
   const input = (await renderExistingLongSlit()).getElementById("sedBlackBodyTempK");
 
@@ -1151,7 +1092,12 @@ test.each([
   const ObservationForm = window.eval("ObservationForm");
   new ObservationForm(window.document.getElementById("form"), {
     observation,
-    fieldOptions: await enumFieldOptions(window),
+    // Every choice given, as GPP gives them, long slit's included.
+    fieldOptions: {
+      ...(await enumFieldOptions(window)),
+      filter: R400_FILTERS,
+      fpu: [{ value: "LONG_SLIT_1_00", labelText: "Longslit 1.00 arcsec" }],
+    },
   });
 
   expect(window.document.querySelector(".alert-info")).toBeNull();
@@ -1501,7 +1447,7 @@ test.each([
   expect(fieldOptions.defaultWavelengthDithers).toEqual(expected);
 });
 
-test("an existing observation without GPP's options keeps its fields as they are, and editable", async () => {
+test("an existing observation without GPP's options keeps its filter and FPU as they are, read-only", async () => {
   const window = buildWindow();
   window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
   new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
@@ -1512,9 +1458,8 @@ test("an existing observation without GPP's options keeps its fields as they are
 
   expect(document.getElementById("centralWavelengthInput").hasAttribute("aria-invalid")).toBe(false);
   expect(document.getElementById("wavelengthDithersInput").placeholder).toBe("");
-  // What a new observation can change, an existing one can too.
-  expect(document.getElementById("filterSelect").disabled).toBe(false);
-  expect(document.getElementById("fpuSelect").disabled).toBe(false);
+  expect(document.getElementById("filterSelect").disabled).toBe(true);
+  expect(document.getElementById("fpuSelect").disabled).toBe(true);
 });
 
 test("an existing observation shows and sends the black body temperature GPP has", async () => {
@@ -1855,14 +1800,116 @@ test("an existing long slit observation offers what a new one with its grating d
   expect(figure(document, "Coverage").note).toBe("520–1008 nm · the dithers fill the CCD gaps");
 });
 
-test("an existing observation offers every filter and FPU when GPP gives no options", async () => {
-  const { fpu, filter } = await renderExistingWithOptions({ options: { spectroscopy: [] } });
+/** The note above the form, when there is one. */
+const notice = (document) =>
+  document.querySelector("#form form > .col-12 .alert")?.textContent.trim();
 
-  expect(listed(filter)).toEqual(["None", "g", "r", "OG515", "g+OG515"]);
-  // Every slit GOATS knows, the observation's among them.
-  expect(listed(fpu)).toEqual(
-    expect.arrayContaining(["Longslit 0.25 arcsec", "Longslit 1.00 arcsec", "Longslit 5.00 arcsec"]),
+test("without GPP's options, the filter and FPU keep their values, read-only, and the form says so", async () => {
+  const { form, document, fpu, filter } = await renderExistingWithOptions({
+    filter: "R_PRIME",
+    options: { spectroscopy: [] },
+  });
+
+  // Named as GOATS names them, rather than offering choices GPP may refuse.
+  expect([filter.disabled, filter.selectedOptions[0].textContent]).toEqual([true, "r"]);
+  expect([fpu.disabled, fpu.selectedOptions[0].textContent]).toEqual([true, "Longslit 1.00 arcsec"]);
+  expect(notice(document)).toBe(
+    "Could not load the choices GPP offers for Filter and FPU, so they cannot be changed. Reload the page to try again.",
   );
+  expect(form.missingChoices).toEqual(["Filter", "FPU"]);
+});
+
+test("a field whose enum GPP did not serve keeps its value, read-only, and the notice names it", async () => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const { priority, ...served } = ENUMS;
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => served } });
+  await model.fetchEnums();
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: observationIn("GMOS_NORTH_IFU", { priority: "HIGH" }),
+    fieldOptions: model.enumFieldOptions(),
+  });
+  const { document } = window;
+  const select = document.getElementById("prioritySelect");
+
+  expect([select.disabled, select.selectedOptions[0].textContent]).toEqual([true, "High"]);
+  expect(notice(document)).toBe(
+    "Could not load the choices GPP offers for Priority, so it cannot be changed. Reload the page to try again.",
+  );
+});
+
+test("without the bands and units GPP accepts, the brightnesses keep theirs, read-only", async () => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const { band, ...served } = ENUMS;
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => served } });
+  await model.fetchEnums();
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: observationIn("GMOS_NORTH_IFU", {
+      targetEnvironment: {
+        firstScienceTarget: {
+          sourceProfile: {
+            point: {
+              bandNormalized: { brightnesses: [{ band: "V", value: 12.3, units: "VEGA_MAGNITUDE" }] },
+            },
+          },
+        },
+      },
+    }),
+    fieldOptions: model.enumFieldOptions(),
+  });
+  const { document } = window;
+  const bandSelect = document.getElementById("brightnessBandSelect0");
+
+  expect([bandSelect.disabled, bandSelect.value]).toEqual([true, "V"]);
+  expect(notice(document)).toContain("for Brightnesses, so it cannot be changed");
+});
+
+test("a new observation missing GPP's options says it cannot be created", async () => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => ENUMS } });
+  await model.fetchEnums();
+  const { observation, fieldOptions } = model.buildConfigurationObservation(
+    longSlitConfiguration(),
+    { spectroscopy: [], imaging: [] },
+  );
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    mode: "too",
+    fieldOptions: { ...model.enumFieldOptions(), ...fieldOptions },
+  });
+
+  expect(form.missingChoices).toEqual(["Filter", "FPU"]);
+  expect(notice(window.document)).toBe(
+    "Could not load the choices GPP offers for Filter and FPU, so the observation cannot be created. Reload the page to try again.",
+  );
+});
+
+test("a ToO configuration whose form misses GPP's options keeps Create off", async () => {
+  const window = buildWindow();
+  const renders = [];
+  const callbacks = {};
+  const model = {
+    getTooConfiguration: () => longSlitConfiguration(),
+    fetchConfigOptions: async () => ({ spectroscopy: [], imaging: [] }),
+    buildConfigurationObservation: () => ({ observation: {}, fieldOptions: {} }),
+    enumFieldOptions: () => ({}),
+  };
+  const view = {
+    bindCallback: (name, handler) => (callbacks[name] = handler),
+    render: (command) => {
+      renders.push(command);
+      // The view tells whether the form can be created.
+      return command === "updateTooConfiguration" ? false : undefined;
+    },
+  };
+  new (window.eval("GPPController"))(model, view, {});
+
+  await callbacks.selectTooConfiguration({ configurationId: "cr-1" });
+
+  expect(renders).toContain("disableTooButtons");
+  expect(renders).not.toContain("enableTooButtons");
 });
 
 test("with the B1200, which GPP offers in long slit with no filter only, None is the one filter", async () => {

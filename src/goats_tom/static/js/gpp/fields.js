@@ -25,10 +25,14 @@
  *    Each option can be a string (used for both value and label) or an object
  *    with `labelText`, `value`, and `disabled` properties.
  *
- * optionsFrom : string | Array<string> (optional)
+ * optionsFrom : string (optional)
  *    Name of the GPP enum (or configuration choice) whose values the select
- *    offers, taking precedence over `options`. Given several names, the first
- *    one with choices is offered.
+ *    offers. Without them, the field keeps its value, read-only, and the form
+ *    says so.
+ *
+ * labels : Object<string, string> (optional)
+ *    Display label by value for a field with `optionsFrom`, when its name has
+ *    no map in `Lookups`.
  *
  * emptyOption : string (optional)
  *    Label of the blank choice, added when the choices offered lack one, as
@@ -256,63 +260,28 @@ const SHARED_FIELDS = [
     labelText: "Image Quality",
     path: "constraintSet.imageQuality",
     id: "imageQuality",
-    // Offered by GPP; the list below is what the form falls back to.
     optionsFrom: "imageQuality",
     element: "select",
-    options: [
-      { value: "POINT_THREE", labelText: "< 0.30" },
-      { value: "POINT_FOUR", labelText: "< 0.40" },
-      { value: "POINT_SIX", labelText: "< 0.60" },
-      { value: "POINT_EIGHT", labelText: "< 0.80" },
-      { value: "ONE_POINT_ZERO", labelText: "< 1.00" },
-      { value: "ONE_POINT_TWO", labelText: "< 1.20" },
-      { value: "ONE_POINT_FIVE", labelText: "< 1.50" },
-      { value: "TWO_POINT_ZERO", labelText: "< 2.00" },
-    ],
   },
   {
     labelText: "Cloud Extinction",
     path: "constraintSet.cloudExtinction",
     id: "cloudExtinction",
-    // Offered by GPP; the list below is what the form falls back to.
     optionsFrom: "cloudExtinction",
-    options: [
-      { value: "ZERO", labelText: "0.00 mag" },
-      { value: "POINT_ONE", labelText: "< 0.10 mag" },
-      { value: "POINT_THREE", labelText: "< 0.30 mag" },
-      { value: "POINT_FIVE", labelText: "< 0.50 mag" },
-      { value: "ONE_POINT_ZERO", labelText: "< 1.00 mag" },
-      { value: "TWO_POINT_ZERO", labelText: "< 2.00 mag" },
-      { value: "THREE_POINT_ZERO", labelText: "< 3.00 mag" },
-    ],
     element: "select",
   },
   {
     labelText: "Sky Background",
     path: "constraintSet.skyBackground",
     id: "skyBackground",
-    // Offered by GPP; the list below is what the form falls back to.
     optionsFrom: "skyBackground",
-    options: [
-      { value: "DARK", labelText: "Dark" },
-      { value: "GRAY", labelText: "Gray" },
-      { value: "BRIGHT", labelText: "Bright" },
-      { value: "DARKEST", labelText: "Darkest" },
-    ],
     element: "select",
   },
   {
     labelText: "Water Vapor",
     path: "constraintSet.waterVapor",
     id: "waterVapor",
-    // Offered by GPP; the list below is what the form falls back to.
     optionsFrom: "waterVapor",
-    options: [
-      { value: "DRY", labelText: "Dry" },
-      { value: "MEDIAN", labelText: "Median" },
-      { value: "WET", labelText: "Wet" },
-      { value: "VERY_DRY", labelText: "Very Dry" },
-    ],
     element: "select",
   },
   {
@@ -355,18 +324,6 @@ const POS_ANGLE_FIELD = {
   value: "FIXED",
   suffix: "°E of N",
 };
-
-/**
- * Turn a lookup map into `<select>` options.
- * @param {!Object<string, string>} lookup - Map of enum value to display label.
- * @returns {!Array<{value: string, labelText: string}>}
- */
-function lookupOptions(lookup) {
-  return Object.entries(lookup ?? {}).map(([value, labelText]) => ({
-    value,
-    labelText,
-  }));
-}
 
 /**
  * Generate imaging fields for GMOS North/South.
@@ -447,8 +404,6 @@ function generateGmosImagingFields(site) {
  */
 function generateGmosLongSlitFields(site) {
   const obsPath = `observingMode.gmos${site}LongSlit`;
-  const fpuLookup = Lookups[`gmos${site}BuiltinFpu`];
-  const filterLookup = Lookups[`gmos${site}Filter`];
 
   return [
     {
@@ -479,10 +434,9 @@ function generateGmosLongSlitFields(site) {
       path: `${obsPath}.filter`,
       id: "filter",
       element: "select",
-      // The filters GPP offers with the grating in long slit, or else every
-      // filter GPP defines. The list below is what the form falls back to.
-      optionsFrom: ["filter", `gmos${site}Filter`],
-      options: lookupOptions(filterLookup),
+      // The filters GPP offers with the grating in long slit.
+      optionsFrom: "filter",
+      labels: Lookups[`gmos${site}Filter`],
       emptyOption: "None",
     },
     {
@@ -490,10 +444,9 @@ function generateGmosLongSlitFields(site) {
       path: `${obsPath}.fpu`,
       id: "fpu",
       element: "select",
-      // The FPUs GPP offers with the grating in long slit, or else every FPU
-      // GPP defines. The list below is what the form falls back to.
-      optionsFrom: ["fpu", `gmos${site}BuiltinFpu`],
-      options: lookupOptions(fpuLookup),
+      // The FPUs GPP offers with the grating in long slit.
+      optionsFrom: "fpu",
+      labels: Lookups[`gmos${site}BuiltinFpu`],
       colSize: "col-lg-6",
       required: "too",
     },
