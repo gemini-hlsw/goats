@@ -1081,7 +1081,8 @@ class GPPObservationViewSet(GPPCredentialsMixin, GenericViewSet, mixins.ListMode
         Returns
         -------
         Response
-            A DRF Response object containing a list of GPP observations.
+            A DRF Response object containing a list of GPP observations and,
+            for a program, its time allocations.
 
         Raises
         ------
@@ -1103,8 +1104,8 @@ class GPPObservationViewSet(GPPCredentialsMixin, GenericViewSet, mixins.ListMode
                 )
                 payload = async_to_sync(client.goats.get_observations_by_program_id)(
                     program_id=program_id
-                )
-                data = payload.model_dump(by_alias=True)["observations"]
+                ).model_dump(by_alias=True)
+                data = payload["observations"]
                 # One list with every observation, each flagged so the select
                 # can group them by type. The ToO select is fed by the approved
                 # configuration requests, not by observations.
@@ -1114,6 +1115,9 @@ class GPPObservationViewSet(GPPCredentialsMixin, GenericViewSet, mixins.ListMode
                 # Build the custom data response.
                 return Response(
                     {
+                        # The program's time, which the science band needs even
+                        # before the program has observations.
+                        "program": payload["program"],
                         "matches": {
                             "count": len(observations),
                             "results": observations,
