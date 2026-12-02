@@ -1251,6 +1251,7 @@ const configOptions = (grating = "R400_G5310", arm = "gmosNorth") => ({
 });
 
 const R400_FILTERS = [
+  { value: "", labelText: "None" },
   { value: "OG515", labelText: "OG515" },
   { value: "GG455", labelText: "GG455" },
 ];
@@ -1809,6 +1810,7 @@ test("the slit stays outlined until one is chosen, drawn as it is with Tom Selec
 async function renderExistingWithOptions({
   filter = "OG515",
   nanometers = 764,
+  grating = "R400_G5310",
   options = configOptions(),
 } = {}) {
   const window = buildWindow();
@@ -1817,6 +1819,7 @@ async function renderExistingWithOptions({
   await model.fetchEnums();
   const observation = longSlit(filter);
   Object.assign(observation.observingMode.gmosNorthLongSlit, {
+    grating,
     fpu: "LONG_SLIT_1_00",
     centralWavelength: { nanometers },
   });
@@ -1824,7 +1827,7 @@ async function renderExistingWithOptions({
     observation,
     fieldOptions: {
       ...model.enumFieldOptions(),
-      ...model.longSlitFieldOptions("gmosNorthLongSlit", "R400_G5310", options),
+      ...model.longSlitFieldOptions("gmosNorthLongSlit", grating, options),
     },
   });
   const byId = (id) => window.document.getElementById(id);
@@ -1860,6 +1863,29 @@ test("an existing observation offers every filter and FPU when GPP gives no opti
   expect(listed(fpu)).toEqual(
     expect.arrayContaining(["Longslit 0.25 arcsec", "Longslit 1.00 arcsec", "Longslit 5.00 arcsec"]),
   );
+});
+
+test("with the B1200, which GPP offers in long slit with no filter only, None is the one filter", async () => {
+  const b1200 = {
+    spectroscopy: [
+      configOption("LONG_SLIT_0_50", null, "B1200_G5301"),
+      configOption("LONG_SLIT_1_00", null, "B1200_G5301"),
+    ],
+    imaging: [],
+  };
+  const { filter } = await renderExistingWithOptions({
+    filter: null,
+    grating: "B1200_G5301",
+    options: b1200,
+  });
+  const { fieldOptions } = new (buildWindow().eval("GPPModel"))({ api: {} })
+    .buildConfigurationObservation(
+      { configuration: { observingMode: { gmosNorthLongSlit: { grating: "B1200_G5301" } } } },
+      b1200,
+    );
+
+  expect(listed(filter)).toEqual(["None"]);
+  expect(fieldOptions.filter).toEqual([{ value: "", labelText: "None" }]);
 });
 
 test("an existing observation sends its filter and FPU only once changed, and None clears the filter", async () => {

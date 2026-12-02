@@ -533,6 +533,15 @@ class GPPModel {
       key === "gmosNorthLongSlit"
         ? Lookups.gmosNorthBuiltinFpu
         : Lookups.gmosSouthBuiltinFpu;
+    const filters = GPPModel.#uniqueOptions(
+      matching.map((o) => ({
+        value: arm(o).filter,
+        labelText: o.filterLabel,
+      })),
+    );
+    // No filter is one of GPP's choices, and the only one with the B1200. Listed,
+    // the form falls back to every filter only when GPP gave none, as for the FPUs.
+    const noFilter = matching.some((o) => !arm(o).filter);
     const options = {
       fpu: GPPModel.#uniqueOptions(
         matching.map((o) => ({
@@ -540,14 +549,7 @@ class GPPModel {
           labelText: fpuNames[arm(o).fpu] ?? o.fpuLabel,
         })),
       ),
-      // "None" is the field's own empty option. Left out here, a list GPP did
-      // not give falls back to every filter, as the FPUs do.
-      filter: GPPModel.#uniqueOptions(
-        matching.map((o) => ({
-          value: arm(o).filter,
-          labelText: o.filterLabel,
-        })),
-      ),
+      filter: noFilter ? [{ value: "", labelText: "None" }, ...filters] : filters,
       filterWavelengths,
       // The resolution each slit gives with the grating, as GPP rates it.
       fpuResolutions: Object.fromEntries(
