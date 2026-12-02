@@ -1689,10 +1689,43 @@ test("a new long slit observation shows where its spectrum falls on the CCDs, un
   const coverage = figure(dithers.ownerDocument, "Coverage");
 
   expect(coverage.col.previousElementSibling).toBe(dithers.closest(".col-lg-6"));
-  expect(coverage.svg.querySelectorAll(".gpp-cov-on")).toHaveLength(3 * 3 - 3);
+  expect(coverage.svg.querySelectorAll(".gpp-cov-on")).toHaveLength(3 * 3);
   expect(coverage.note).toBe(
-    "520–720 nm · the dithers fill the CCD gaps · second order above 720 nm",
+    "λ range: 520–1008 nm · the dithers fill the CCD gaps · second order above 720 nm",
   );
+});
+
+test("the second order is a thin line over the first", async () => {
+  const { dithers } = await renderNewLongSlit();
+  const { svg } = figure(dithers.ownerDocument, "Coverage");
+  const heights = (selector) =>
+    [...svg.querySelectorAll(selector)].map((bar) => Number(bar.getAttribute("height")));
+  const bar = Math.min(...heights(".gpp-cov-on"));
+
+  // Above 720 nm: the second and third CCDs of each dither.
+  expect(heights(".gpp-cov-second")).toHaveLength(2 * 3);
+  expect(heights(".gpp-cov-second").every((height) => height < bar)).toBe(true);
+});
+
+test("the axis marks the central λ", async () => {
+  const { dithers } = await renderNewLongSlit();
+  const { svg } = figure(dithers.ownerDocument, "Coverage");
+
+  expect(svg.querySelector(".gpp-cov-center").textContent).toBe("Central λ, 764 nm");
+});
+
+test("dashed lines mark the bounds of what the filter passes", async () => {
+  const { filter } = await renderNewLongSlit();
+  const bounds = () =>
+    [...figure(filter.ownerDocument, "Coverage").svg.querySelectorAll(".gpp-cov-range")].map(
+      (line) => Number(line.getAttribute("x1")),
+    );
+  const none = bounds();
+
+  // CaT passes 780–933 nm, within no filter's 360–1030 nm.
+  change(filter, "CA_T");
+  const [from, to] = bounds();
+  expect([none.length, from > none[0], to < none[1]]).toEqual([2, true, true]);
 });
 
 test("the coverage follows the filter, the central λ and the dithers", async () => {
@@ -1700,15 +1733,24 @@ test("the coverage follows the filter, the central λ and the dithers", async ()
   const note = () => figure(filter.ownerDocument, "Coverage").note;
 
   change(filter, "CA_T");
-  expect(note()).toBe("780–933 nm · the dithers fill the CCD gaps");
+  expect(note()).toBe("λ range: 780–933 nm · the dithers fill the CCD gaps");
 
   // Undithered, the first CCD ends at 778 nm and the second starts at 783.
   change(dithers, "0");
-  expect(note()).toBe("783–933 nm · the CCD gaps stay");
+  expect(note()).toBe("λ range: 783–933 nm · the CCD gaps stay");
 
+  // Cleared, the drawing stays, with the filter's bounds and no spectrum.
   change(wavelength, "");
+  const { svg } = figure(filter.ownerDocument, "Coverage");
   expect(note()).toBe("Give a central λ to see where the spectrum falls.");
-  expect(figure(filter.ownerDocument, "Coverage").svg).toBeNull();
+  expect([svg.querySelector(".gpp-cov-on"), svg.querySelectorAll(".gpp-cov-range").length]).toEqual([
+    null,
+    2,
+  ]);
+
+  // Far below what the CCDs can reach of the axis, it stays too.
+  change(wavelength, "100");
+  expect(figure(filter.ownerDocument, "Coverage").svg).not.toBeNull();
 });
 
 test("an existing observation shows no coverage, as GOATS does not know what its filter passes", async () => {
@@ -1914,7 +1956,9 @@ test("an existing long slit observation offers what a new one with its grating d
   expect(listed(filter)).toEqual(["None", "OG515", "GG455"]);
   expect(listed(fpu)).toEqual(["Longslit 0.50 arcsec", "Longslit 1.00 arcsec"]);
   expect([shown(fpu), shown(filter)]).toEqual(["Longslit 1.00 arcsec", "OG515"]);
-  expect(figure(document, "Coverage").note).toBe("520–1008 nm · the dithers fill the CCD gaps");
+  expect(figure(document, "Coverage").note).toBe(
+    "λ range: 520–1008 nm · the dithers fill the CCD gaps",
+  );
 });
 
 /** The note above the form, when there is one. */
