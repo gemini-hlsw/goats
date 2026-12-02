@@ -1,0 +1,1 @@
+Fixed brightness edits being lost for targets with a spectral energy distribution (SED) that GOATS cannot edit

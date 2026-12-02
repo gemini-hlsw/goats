@@ -1487,6 +1487,94 @@ test("a new observation opens its black body at the temperature suggested", asyn
   expect(form.getData().get("sedBlackBodyTempK")).toBe("10000");
 });
 
+/** An existing observation whose target has the given source profile. */
+async function renderWithSourceProfile(sourceProfile) {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation: {
+      ...longSlit("OG515"),
+      targetEnvironment: { firstScienceTarget: { sourceProfile } },
+    },
+    fieldOptions: await enumFieldOptions(window),
+  });
+  return { window, form };
+}
+
+test("an SED GOATS has no editor for still lets the brightnesses reach GPP, which keeps the SED", async () => {
+  const { window, form } = await renderWithSourceProfile({
+    point: {
+      bandNormalized: {
+        sed: { stellarLibrary: "G2_V" },
+        brightnesses: [{ band: "V", value: 12.3, units: "VEGA_MAGNITUDE" }],
+      },
+    },
+  });
+  const value = window.document.getElementById("brightnessValueInput0");
+  value.value = "11.8";
+  value.dispatchEvent(new window.Event("input", { bubbles: true }));
+  const data = form.getData();
+
+  expect(window.document.getElementById("notSupportedSourceProfileAccordion")).not.toBeNull();
+  expect(data.get("sedProfileTypeSelect")).toBe("point");
+  expect(data.has("sedTypeSelect")).toBe(false);
+  expect(data.get("brightnessValueInput0")).toBe("11.8");
+});
+
+/** A black body source with V 12.3 and J 11.1, as GPP has it. */
+const blackBodyWithBrightnesses = {
+  point: {
+    bandNormalized: {
+      sed: { blackBodyTempK: 6000 },
+      brightnesses: [
+        { band: "V", value: 12.3, units: "VEGA_MAGNITUDE" },
+        { band: "J", value: 11.1, units: "VEGA_MAGNITUDE" },
+      ],
+    },
+  },
+};
+
+const sentBrightnesses = (data) =>
+  [...data.keys()].filter((key) => key.startsWith("brightness"));
+
+test("untouched brightnesses are not sent, so GPP keeps them and their errors", async () => {
+  const { form } = await renderWithSourceProfile(blackBodyWithBrightnesses);
+  const data = form.getData();
+
+  expect(sentBrightnesses(data)).toEqual([]);
+  expect(data.get("sedBlackBodyTempK")).toBe("6000");
+});
+
+test("brightnesses are sent once changed, all of them, and without a removed one", async () => {
+  const { window, form } = await renderWithSourceProfile(blackBodyWithBrightnesses);
+  const { document } = window;
+  document.getElementById("brightnessValueInput1").closest('[data-role="brightness-col"]').remove();
+  const data = form.getData();
+
+  expect(sentBrightnesses(data)).toEqual([
+    "brightnessBandSelect0",
+    "brightnessValueInput0",
+    "brightnessUnitsSelect0",
+  ]);
+  expect(data.get("brightnessValueInput0")).toBe("12.3");
+});
+
+test("a new observation sends the brightnesses added to it", async () => {
+  const { form, fpu } = await renderNewLongSlit();
+  // A new observation opens with one blank row to type into.
+  fpu.ownerDocument.getElementById("brightnessValueInput0").value = "15";
+
+  expect(form.getData().get("brightnessValueInput0")).toBe("15");
+});
+
+test("a profile GOATS cannot edit, such as a Gaussian source, sends no source profile", async () => {
+  const { form } = await renderWithSourceProfile({
+    gaussian: { fwhm: { arcseconds: 1 }, spectralDefinition: {} },
+  });
+
+  expect(form.getData().has("sedProfileTypeSelect")).toBe(false);
+});
+
 /** An existing long slit observation with the λ dithers GPP has, and its offsets. */
 async function renderLongSlitWithDithers(nanometers) {
   const window = buildWindow();
