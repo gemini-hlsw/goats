@@ -1549,7 +1549,7 @@ main:has(.status-table) {
    column. Its label and note take its width, so they line up with its edges. */
 .gpp-sky-part {
   margin-inline: auto;
-  max-width: 16rem;
+  max-width: 12rem;
 }
 
 .gpp-figure-sky {
@@ -1585,13 +1585,15 @@ main:has(.status-table) {
   stroke-width: 2;
 }
 
-/* Lit where the filter passes the spectrum, grey where it blocks it, and
-   hatched where the second order falls on the first. */
-.gpp-cov-band {
-  fill: var(--bs-primary);
-  opacity: 0.12;
+/* The bounds of what the filter passes. */
+.gpp-cov-range {
+  stroke: var(--bs-body-color);
+  stroke-dasharray: 4 3;
+  stroke-width: 1.5;
 }
 
+/* Lit where the filter passes the spectrum, grey where it blocks it, and a
+   thin line where the second order falls on the first. */
 .gpp-cov-off {
   fill: var(--bs-secondary-color);
   opacity: 0.35;
@@ -1603,6 +1605,16 @@ main:has(.status-table) {
 
 .gpp-cov-second {
   fill: var(--bs-warning);
+}
+
+/* Over the light theme's orange, a darker amber. */
+[data-bs-core="goats"]:not([data-bs-theme="dark"]) .gpp-cov-second {
+  fill: var(--bs-amber-800);
+}
+
+/* The central λ, on the axis. */
+.gpp-cov-center {
+  fill: var(--bs-body-color);
 }
 
 /* Faint when the angle is left to when it is observed. */

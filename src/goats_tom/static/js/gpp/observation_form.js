@@ -442,10 +442,11 @@ class ObservationForm {
 
   /**
    * Draw, under the wavelengths of a long slit observation, where the
-   * spectrum falls on GMOS' three CCDs at each λ dither, over what the filter
-   * passes: grey where the filter blocks it, hatched above twice the filter's
-   * cut-on, where the second order falls on the first. Redrawn as the filter,
-   * the wavelengths or the dithers change.
+   * spectrum falls on GMOS' three CCDs at each λ dither, between dashed lines
+   * at the bounds of what the filter passes: grey where the filter blocks it,
+   * and a thin line above twice the filter's cut-on, where the fainter second
+   * order falls on the first. The axis marks the central λ. Redrawn as the filter, the wavelengths or
+   * the dithers change.
    * @param {?Object} observation
    * @private
    */
@@ -488,16 +489,10 @@ class ObservationForm {
         ? `<rect ${paint} x="${x(a).toFixed(1)}" y="${y}" ` +
           `width="${(x(b) - x(a)).toFixed(1)}" height="${h}"></rect>`
         : "";
-    const hatch = `gpp-hatch-${Math.random().toString(36).slice(2, 8)}`;
 
     const render = () => {
       width = Math.round(draw.clientWidth) || width;
       const center = Number(input.value);
-      if (!input.value.trim() || !Number.isFinite(center)) {
-        draw.innerHTML = "";
-        note.textContent = "Give a central λ to see where the spectrum falls.";
-        return;
-      }
       const steps = ObservationForm.#numbers(dithers.value || dithers.placeholder).filter(
         Number.isFinite,
       );
@@ -505,48 +500,69 @@ class ObservationForm {
       const pass = passes[filter.value];
       const second = pass ? 2 * pass.min : Infinity;
 
-      const [top, height, pitch] = [18, 8, 13];
+      const [top, height, pitch] = [18, 10, 15];
       const bottom = top + (offsets.length - 1) * pitch + height;
-      let svg = pass
-        ? rect([pass.min, pass.max], top - 5, bottom - top + 10, 'class="gpp-cov-band"')
-        : "";
-      const clean = [];
+      const axis = bottom + 10;
+      // The drawing in place, over the wavelength axis.
+      const show = (drawing) => {
+        let svg =
+          drawing +
+          `<line class="gpp-fig-axis" x1="${x(lo)}" x2="${x(hi)}" y1="${axis}" y2="${axis}"></line>`;
+        for (let nm = 400; nm <= 1000; nm += 100) {
+          svg +=
+            `<line class="gpp-fig-axis" x1="${x(nm)}" x2="${x(nm)}" y1="${axis}" y2="${axis + 3}"></line>` +
+            `<text class="gpp-fig-text" x="${x(nm)}" y="${axis + 14}" text-anchor="middle">${nm}</text>`;
+        }
+        svg += `<text class="gpp-fig-text" x="${x(hi)}" y="${axis + 14}" text-anchor="end">nm</text>`;
+        draw.innerHTML =
+          `<svg class="gpp-fig-svg" viewBox="0 0 ${width} ${axis + 18}" role="img" ` +
+          `aria-label="Where the spectrum falls on the CCDs">${svg}</svg>`;
+      };
+      // The bounds of what the filter passes, dashed up from the axis.
+      let svg = "";
+      for (const nm of pass ? [pass.min, pass.max] : []) {
+        if (nm > lo && nm < hi) {
+          svg +=
+            `<line class="gpp-cov-range" x1="${x(nm)}" x2="${x(nm)}" ` +
+            `y1="${top - 8}" y2="${axis}"></line>`;
+        }
+      }
+      // With no central λ yet, the drawing stays, with what the filter passes.
+      if (!input.value.trim() || !Number.isFinite(center)) {
+        show(svg);
+        note.textContent = "Give a central λ to see where the spectrum falls.";
+        return;
+      }
+      const reached = [];
       offsets.forEach((offset, i) => {
         const y = top + i * pitch;
         const sign = offset > 0 ? "+" : offset < 0 ? "−" : "";
         svg +=
-          `<text class="gpp-fig-text" x="${left - 5}" y="${y + height - 0.5}" ` +
+          `<text class="gpp-fig-text" x="${left - 5}" y="${y + height - 1}" ` +
           `text-anchor="end">${sign}${Math.abs(offset)}</text>`;
         chips(center + offset).forEach((range) => {
-          const good = pass ? clip(range, [pass.min, Math.min(pass.max, second)]) : range;
+          const lit = pass ? clip(range, [pass.min, pass.max]) : range;
           const bad = pass ? clip(range, [Math.max(pass.min, second), pass.max]) : [0, 0];
           svg += rect(range, y, height, 'class="gpp-cov-off"');
-          svg += rect(good, y, height, 'class="gpp-cov-on"');
-          svg += rect(bad, y, height, `fill="url(#${hatch})"`);
-          if (good[1] > good[0]) clean.push(good);
+          svg += rect(lit, y, height, 'class="gpp-cov-on"');
+          svg += rect(bad, y, 3, 'class="gpp-cov-second"');
+          if (lit[1] > lit[0]) reached.push(lit);
         });
       });
-      const axis = bottom + 9;
-      svg += `<line class="gpp-fig-axis" x1="${x(lo)}" x2="${x(hi)}" y1="${axis}" y2="${axis}"></line>`;
-      for (let nm = 400; nm <= 1000; nm += 100) {
+      // The central λ, marked on the axis.
+      if (center >= lo && center <= hi) {
         svg +=
-          `<line class="gpp-fig-axis" x1="${x(nm)}" x2="${x(nm)}" y1="${axis}" y2="${axis + 3}"></line>` +
-          `<text class="gpp-fig-text" x="${x(nm)}" y="${axis + 14}" text-anchor="middle">${nm}</text>`;
+          `<path class="gpp-cov-center" d="M${x(center) - 4} ${axis - 7}h8l-4 5z">` +
+          `<title>Central λ, ${center} nm</title></path>`;
       }
-      svg += `<text class="gpp-fig-text" x="${x(hi)}" y="${axis + 14}" text-anchor="end">nm</text>`;
-      const defs =
-        `<defs><pattern id="${hatch}" width="4" height="4" patternUnits="userSpaceOnUse" ` +
-        `patternTransform="rotate(45)"><rect class="gpp-cov-second" width="2" height="4"></rect></pattern></defs>`;
-      draw.innerHTML =
-        `<svg class="gpp-fig-svg" viewBox="0 0 ${width} ${axis + 18}" role="img" ` +
-        `aria-label="Where the spectrum falls on the CCDs">${defs}${svg}</svg>`;
+      show(svg);
 
-      // Under it, in words: the clean range, the gaps, the second order.
+      // Under it, in words: the λ range, the gaps, the second order.
       const parts = [];
-      if (clean.length) {
-        const from = Math.max(lo, Math.min(...clean.map((r) => r[0])));
-        const to = Math.min(hi, Math.max(...clean.map((r) => r[1])));
-        parts.push(`${Math.round(from)}–${Math.round(to)} nm`);
+      if (reached.length) {
+        const from = Math.max(lo, Math.min(...reached.map((r) => r[0])));
+        const to = Math.min(hi, Math.max(...reached.map((r) => r[1])));
+        parts.push(`λ range: ${Math.round(from)}–${Math.round(to)} nm`);
       } else {
         parts.push("nothing the filter passes");
       }
@@ -629,7 +645,8 @@ class ObservationForm {
         : values.alongSlit.map(({ q }) => [0, q.arcseconds]);
       const c = size / 2;
       const reach = Math.max(0, ...offsets.flat().map(Math.abs));
-      const scale = (c - 16) / Math.max(10, reach * 1.25 + 3);
+      // The field fits the offsets closely, so the target keeps its size.
+      const scale = (c - 16) / Math.max(10, reach * 1.05 + 1);
       // Average parallactic and unbounded leave the angle to when it is observed.
       const known = !angle.closest(".d-none");
       const pa = known ? Number(angle.value) || 0 : 0;
