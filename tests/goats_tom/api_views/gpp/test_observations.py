@@ -1654,11 +1654,13 @@ class TestGPPObservationViewSet:
         }
         mock_client = mocker.patch("goats_tom.api_views.gpp.observations.GPPClient")
         mock_payload = mocker.Mock()
+        program = {"allocations": [], "timeCharge": []}
         mock_payload.model_dump.return_value = {
+            "program": program,
             "observations": {
                 "matches": [too_obs, normal_obs],
                 "hasMore": True,
-            }
+            },
         }
         mock_client.return_value.goats.get_observations_by_program_id = AsyncMock(
             return_value=mock_payload
@@ -1677,6 +1679,8 @@ class TestGPPObservationViewSet:
             {**normal_obs, "isToo": False},
         ]
         assert response.data["hasMore"] is True
+        # The program's time comes along, for the science band.
+        assert response.data["program"] == program
         mock_client.return_value.goats.get_observations_by_program_id.assert_called_once_with(
             program_id="p-1"
         )
@@ -1698,10 +1702,11 @@ class TestGPPObservationViewSet:
         mock_client = mocker.patch("goats_tom.api_views.gpp.observations.GPPClient")
         mock_payload = mocker.Mock()
         mock_payload.model_dump.return_value = {
+            "program": None,
             "observations": {
                 "matches": [unapproved_too_obs, normal_obs],
                 "hasMore": False,
-            }
+            },
         }
         mock_client.return_value.goats.get_observations_by_program_id = AsyncMock(
             return_value=mock_payload

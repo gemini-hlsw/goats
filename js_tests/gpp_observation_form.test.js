@@ -352,6 +352,35 @@ test("a configuration's targets are those of the observations asking for it", as
   });
 });
 
+/** A program's time: 10 h allocated in Band-2, as GPP serves it. */
+const programTime = {
+  allocations: [{ scienceBand: "BAND2", duration: { hours: 10 } }],
+  timeCharge: [],
+};
+
+/** A model that fetched the given observations of a program with `programTime`. */
+async function modelWithProgramTime(observations) {
+  const model = new (buildWindow().eval("GPPModel"))({
+    api: { get: async () => ({ program: programTime, matches: { results: observations } }) },
+  });
+  await model.fetchObservations("p-1");
+  return model;
+}
+
+test("a new observation gets its program's time when the program has no observations yet", async () => {
+  const model = await modelWithProgramTime([]);
+
+  const { observation } = model.buildConfigurationObservation(longSlitConfiguration(), {});
+
+  expect(observation.program).toEqual(programTime);
+});
+
+test("an existing observation gets its program's time", async () => {
+  const model = await modelWithProgramTime([{ id: "o-1" }]);
+
+  expect(model.getNormalObservation("o-1").program).toEqual(programTime);
+});
+
 test("a configuration is summed up in Explore's order: region, then conditions", () => {
   const ProgramObservationsPanel = buildWindow().eval("ProgramObservationsPanel");
 

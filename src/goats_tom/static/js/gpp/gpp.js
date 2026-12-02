@@ -71,6 +71,8 @@ class GPPModel {
 
   // Data-storing maps.
   #normalObservations = new Map();
+  // The picked program's allocations and time charge, fetched with its observations.
+  #programTime = null;
   #tooConfigurations = new Map();
   // Instrument -> {spectroscopy, imaging}; the observatory options rarely
   // change, so they are fetched once per instrument.
@@ -92,6 +94,7 @@ class GPPModel {
   /** Clears every cached observation and active observation. */
   clearObservations() {
     this.#normalObservations.clear();
+    this.#programTime = null;
     this.#tooConfigurations.clear();
     this.#activeObservation = null;
   }
@@ -249,15 +252,17 @@ class GPPModel {
     this.clearObservations();
 
     try {
-      const { matches, hasMore } = await this.#api.get(
+      const { program, matches } = await this.#api.get(
         `${this.#gppObservationsUrl}?program_id=${programId}`,
       );
       // Another program was picked while these were on their way.
       if (this.#activeProgram && this.#activeProgram.id !== programId) return false;
 
-      // One list holds every observation of the program, ToO ones included.
+      this.#programTime = program ?? null;
+      // One list holds every observation of the program, ToO ones included. Each
+      // carries the program's time, which the science band reads in every form.
       for (const obs of matches?.results ?? []) {
-        this.#normalObservations.set(obs.id, obs);
+        this.#normalObservations.set(obs.id, { ...obs, program: this.#programTime });
       }
       return true;
     } catch (error) {
@@ -485,9 +490,7 @@ class GPPModel {
           },
         },
         observingMode,
-        // The science band editor needs the program allocations, which only
-        // ride along with the observations of the program.
-        program: this.#programAllocations(),
+        program: this.#programTime,
       },
       fieldOptions,
     };
@@ -579,19 +582,6 @@ class GPPModel {
       if (value && !seen.has(value)) seen.set(value, labelText ?? value);
     }
     return Array.from(seen, ([value, labelText]) => ({ value, labelText }));
-  }
-
-  /**
-   * Get the program allocations and time charge carried by the cached
-   * observations, needed by the science band editor.
-   * @returns {Object|undefined}
-   * @private
-   */
-  #programAllocations() {
-    for (const observation of this.#normalObservations.values()) {
-      if (observation.program?.allocations) return observation.program;
-    }
-    return undefined;
   }
 
   /**
