@@ -1,0 +1,1 @@
+Fixed empty science band in new ToO creation when the program has no observations
