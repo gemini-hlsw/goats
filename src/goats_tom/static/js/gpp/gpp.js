@@ -438,8 +438,11 @@ class GPPModel {
       Object.assign(fieldOptions, options);
       // Left unset on purpose: the slit width is the user's call, and an
       // approved configuration does not fix it. The blank option says so
-      // without wording: the field is outlined until it is answered.
-      fieldOptions.fpu = [{ value: "", labelText: "" }, ...options.fpu];
+      // without wording: the field is outlined until it is answered. With no
+      // slits from GPP there is nothing to answer, and the list stays empty.
+      if (options.fpu.length) {
+        fieldOptions.fpu = [{ value: "", labelText: "" }, ...options.fpu];
+      }
     }
 
     // Imaging: the configuration fixes the filters themselves.
@@ -797,6 +800,7 @@ class GPPView {
    * Update the observation form with an approved ToO configuration.
    * @param {Object} observation - Observation shaped data for the form.
    * @param {Object} fieldOptions - Choices left open by the configuration.
+   * @returns {boolean} Whether it can be created: GPP gave every field's choices.
    * @private
    */
   #updateTooConfiguration(observation, fieldOptions) {
@@ -808,6 +812,7 @@ class GPPView {
       fieldOptions,
       callbacks: this.#buildObservationFormCallbacks(),
     });
+    return this.#form.missingChoices.length === 0;
   }
 
   /**
@@ -947,8 +952,7 @@ class GPPView {
         this.#poPanel.toggleTooLoading(false);
         break;
       case "updateTooConfiguration":
-        this.#updateTooConfiguration(parameter.observation, parameter.fieldOptions);
-        break;
+        return this.#updateTooConfiguration(parameter.observation, parameter.fieldOptions);
 
       // Observation helpers.
       case "getSelection":
@@ -1870,6 +1874,7 @@ class GPPController {
     // The options come from GPP, so nothing can be created until they land.
     this.#view.render("observationFormLoading");
     this.#view.render("disableTooButtons");
+    let creatable = false;
     try {
       const configOptions = await this.#model.fetchConfigOptions(instrument);
       // Something else was picked while these options were on their way.
@@ -1879,13 +1884,16 @@ class GPPController {
         configOptions,
       );
       // The instrument options narrow down what the enums offer.
-      this.#view.render("updateTooConfiguration", {
+      creatable = this.#view.render("updateTooConfiguration", {
         observation,
         fieldOptions: { ...this.#model.enumFieldOptions(), ...fieldOptions },
       });
     } finally {
-      // What was picked instead set the buttons for itself.
-      if (this.#formFor === configurationId) this.#view.render("enableTooButtons");
+      // What was picked instead set the buttons for itself, and a form missing
+      // GPP's choices cannot be created.
+      if (this.#formFor === configurationId && creatable) {
+        this.#view.render("enableTooButtons");
+      }
     }
   }
 }

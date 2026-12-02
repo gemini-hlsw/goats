@@ -18,6 +18,8 @@ class ObservationForm {
   #spatialOffsetsEditor;
   /** The spatial offsets as the form opened with them, to send them only once changed. */
   #spatialOffsetsRead = null;
+  /** The fields left as they are because GPP did not give their choices. */
+  #missingChoices = [];
 
   /** ToO activations GPP runs uninterrupted, fixing the scheduling mode. */
   static #UNINTERRUPTIBLE_ACTIVATIONS = ["RAPID", "INTERRUPTING"];
@@ -102,12 +104,15 @@ class ObservationForm {
       },
       handleBrightnessInputs: (meta, raw) => {
         const div = Utils.createElement("div", "mt-3");
+        const { bands, units } = this.#fieldOptions;
+        // Without the bands and units GPP accepts, they stay as they are.
+        const missing = !bands?.length || !units?.length;
+        if (missing && !this.#readOnly) this.#missingChoices.push("Brightnesses");
         new BrightnessesEditor(div, {
           data: raw ?? [],
-          // What GPP accepts, when the form was given it.
-          bands: this.#fieldOptions.bands,
-          units: this.#fieldOptions.units,
-          readOnly: this.#readOnly,
+          bands,
+          units,
+          readOnly: this.#readOnly || missing,
         });
         return [div];
       },
@@ -176,6 +181,14 @@ class ObservationForm {
   }
 
   /**
+   * The fields GPP did not give the choices of, which stay as they are.
+   * @type {!Array<string>}
+   */
+  get missingChoices() {
+    return [...this.#missingChoices];
+  }
+
+  /**
    * Load and render form with observation data.
    * @param {Object} observation - Observation data to populate.
    */
@@ -193,6 +206,13 @@ class ObservationForm {
 
     const allFields = this.#getMergedFields(observation);
     this.#appendFields(form, allFields, observation);
+    // As do the fields whose choices GPP did not give. A form that cannot be
+    // edited, an unsupported mode's among them, has none.
+    if (this.#missingChoices.length) {
+      form.prepend(
+        ObservationForm.#missingChoicesNotice(this.#missingChoices, this.#mode === "too"),
+      );
+    }
     this.#bindSchedulingMode();
     this.#bindCentralWavelength();
     this.#showDefaultWavelengthDithers();
@@ -226,11 +246,42 @@ class ObservationForm {
    * @private
    */
   static #unsupportedNotice(mode) {
+    return ObservationForm.#notice(
+      `GOATS cannot edit ${Formatters.observingModeName(mode)} observations yet.`,
+    );
+  }
+
+  /**
+   * The note above the form when GPP did not give the choices of some fields,
+   * which stay as they are.
+   * @param {!Array<string>} labels - Those fields, in the form's order.
+   * @param {boolean} creating - Whether the form creates the observation.
+   * @returns {!HTMLElement}
+   * @private
+   */
+  static #missingChoicesNotice(labels, creating) {
+    const names =
+      labels.length > 1 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels[0];
+    const outcome = creating
+      ? "the observation cannot be created"
+      : `${labels.length > 1 ? "they" : "it"} cannot be changed`;
+    return ObservationForm.#notice(
+      `Could not load the choices GPP offers for ${names}, so ${outcome}. Reload the page to try again.`,
+    );
+  }
+
+  /**
+   * A note above the form.
+   * @param {string} text
+   * @returns {!HTMLElement}
+   * @private
+   */
+  static #notice(text) {
     const col = Utils.createElement("div", ["col-12"]);
     col.innerHTML = `
       <div class="alert alert-info d-flex gap-2 align-items-baseline mb-0" role="note">
         <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-        <span>GOATS cannot edit ${Utils.escapeHTML(Formatters.observingModeName(mode))} observations yet.</span>
+        <span>${Utils.escapeHTML(text)}</span>
       </div>`;
     return col;
   }
@@ -707,6 +758,7 @@ class ObservationForm {
     this.#offsetVariantEditor = null;
     this.#spatialOffsetsEditor = null;
     this.#spatialOffsetsRead = null;
+    this.#missingChoices = [];
   }
 
   /**
@@ -782,13 +834,19 @@ class ObservationForm {
       if (meta.formatter) value = value == null ? "" : meta.formatter(value);
 
       // Fields whose choices GPP decides, such as the FPUs that go with the
-      // grating. An empty list means they never arrived, so the form falls back
-      // to the choices it ships with.
-      const given = [meta.optionsFrom ?? []]
-        .flat()
-        .map((name) => this.#fieldOptions[name])
-        .find((choices) => choices?.length);
-      let options = given ?? meta.options ?? [];
+      // grating. Without them the field keeps its value, read-only, rather than
+      // offer choices GPP may refuse, and the form says so.
+      let options = meta.options ?? [];
+      let readOnly = meta.readOnly;
+      if (meta.optionsFrom) {
+        options = this.#fieldOptions[meta.optionsFrom] ?? [];
+        if (!options.length) {
+          if (!this.#readOnly && !this.#appliesToMode(readOnly)) {
+            this.#missingChoices.push(meta.labelText);
+          }
+          readOnly = "both";
+        }
+      }
       if (meta.emptyOption && !options.some((option) => option.value === "")) {
         options = [{ value: "", labelText: meta.emptyOption }, ...options];
       }
@@ -796,8 +854,9 @@ class ObservationForm {
         options = ObservationForm.#allowedStates(options, observation?.workflow);
       }
 
+      const labels = meta.labels ?? Lookups[meta.optionsFrom];
       currentSectionBody.append(
-        this.#createFormField({ ...meta, value, options }),
+        this.#createFormField({ ...meta, value, options, readOnly, labels }),
       );
     });
   }
@@ -925,6 +984,8 @@ class ObservationForm {
    *     ({name, ra, dec}) whose value is displayed while the override is locked.
    * @param {Array<string|{labelText: string, value: string}>=} field.options - Options for a
    * select element.
+   * @param {Object<string, string>=} field.labels - Label by value, for a stored
+   *     value the options do not carry.
    * @param {Array<string>=} field.datalist - Suggested values rendered as a
    *     <datalist> for an input element. The input stays free-text.
    * @returns {!HTMLElement}
@@ -946,6 +1007,7 @@ class ObservationForm {
     lockOverrideInMode = undefined,
     targetValueKey = undefined,
     options = [],
+    labels = undefined,
     datalist = [],
   }) {
     const elementId = `${id}${Utils.capitalizeFirstLetter(element)}`;
@@ -1011,7 +1073,10 @@ class ObservationForm {
         (opt) => (typeof opt === "string" ? opt : opt.value) === value,
       );
       if (value !== "" && value != null && !hasValue) {
-        items.unshift({ value, labelText: String(value) });
+        items.unshift({
+          value,
+          labelText: labels?.[value] ?? Formatters.titleCaseFromUnderscore(String(value)),
+        });
       }
       items.forEach((opt) => {
         const optionEl = Utils.createElement("option");

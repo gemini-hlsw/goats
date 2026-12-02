@@ -1,9 +1,11 @@
-"""The GPP form keeps its choices in JavaScript, so they are checked here.
+"""The GPP form keeps labels and a few choices in JavaScript, so they are checked here.
 
-Those lists are copies of GPP enums. When GPP adds or drops a value, a copy
-that is not updated offers the user something the backend rejects, which is
-what happened with the image quality and cloud extinction presets. These tests
-compare each copy against the enum the gpp-client generated from the schema.
+Most choices come from GPP. The form keeps a label for each GPP value, and the
+state and position angle lists as written. When GPP adds or drops a value, a
+copy that is not updated offers the user something the backend rejects, which
+is what happened with the image quality and cloud extinction presets. These
+tests compare each copy against the enum the gpp-client generated from the
+schema.
 """
 
 import re
@@ -37,27 +39,6 @@ def _lookup_keys(file_name: str, lookup: str) -> list[str]:
     match = re.search(rf"static {lookup} = \{{(.*?)\n  \}};", text, re.S)
     assert match is not None, f"{lookup} not found in {file_name}"
     return re.findall(r"^\s+([A-Z0-9_]+):", match.group(1), re.M)
-
-
-def _array_values(file_name: str, pattern: str) -> list[str]:
-    """Return the strings of a JavaScript array literal.
-
-    Parameters
-    ----------
-    file_name : str
-        JavaScript file holding the array.
-    pattern : str
-        Regular expression capturing the array body.
-
-    Returns
-    -------
-    list[str]
-        The values the array is written with.
-    """
-    text = (JS_DIR / file_name).read_text()
-    match = re.search(pattern, text, re.S)
-    assert match is not None, f"array not found in {file_name}"
-    return re.findall(r'"([A-Z0-9_]+)"', match.group(1))
 
 
 def _field_options(field_id: str) -> list[str]:
@@ -122,31 +103,9 @@ def test_every_grating_is_known(lookup: str, enum_class: type[Enum]) -> None:
     }
 
 
-def test_brightness_bands_match_the_schema() -> None:
-    """Test that the brightness editor offers every band GPP defines."""
-    bands = _array_values(
-        "brightnesses_editor.js", r"this\.#bands = options\.bands \?\? \[(.*?)\];"
-    )
-
-    assert set(bands) == {e.value for e in enums.Band}
-
-
-def test_brightness_units_match_the_schema() -> None:
-    """Test that the brightness editor offers every unit GPP defines."""
-    units = _array_values(
-        "brightnesses_editor.js", r"this\.#units = options\.units \?\? \[(.*?)\];"
-    )
-
-    assert set(units) == {e.value for e in enums.BrightnessIntegratedUnits}
-
-
 @pytest.mark.parametrize(
     "field_id, enum_class",
     [
-        ("imageQuality", enums.ImageQualityPreset),
-        ("cloudExtinction", enums.CloudExtinctionPreset),
-        ("skyBackground", enums.SkyBackground),
-        ("waterVapor", enums.WaterVapor),
         ("workflowState", enums.ObservationWorkflowState),
         ("posAngleConstraint", enums.PosAngleConstraintMode),
     ],
