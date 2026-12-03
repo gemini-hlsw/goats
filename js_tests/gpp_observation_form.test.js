@@ -1132,6 +1132,13 @@ test.each([
   expect(window.document.querySelector(".alert-info")).toBeNull();
 });
 
+test("the scheduling windows say where a new one is added, apart from those there are", async () => {
+  const document = await renderExistingLongSlit("OG515");
+  const labels = [...document.querySelectorAll("#section-scheduling-windows .form-label")];
+
+  expect(labels.map((label) => label.textContent)).toContain("New window");
+});
+
 test("an observation GOATS cannot edit is read-only and cannot be updated", async () => {
   const window = buildWindow();
   const GPPView = window.eval("GPPView");
@@ -1364,15 +1371,31 @@ test("the FPU and Filter dropdowns list names only, as Explore does", async () =
   expect([shown(fpu), shown(filter)]).toEqual(["Longslit 1.00 arcsec", "CaT"]);
 });
 
-test("the FPU is asked for until it is chosen", async () => {
-  const { fpu } = await renderNewLongSlit();
+test("the FPU is asked for, outlined only once the form is checked, until it is chosen", async () => {
+  const { form, fpu } = await renderNewLongSlit();
 
-  expect(fpu.value).toBe("");
+  expect([fpu.value, fpu.getAttribute("aria-required"), isOutlined(fpu)]).toEqual([
+    "",
+    "true",
+    false,
+  ]);
+  expect(form.checkRequired()).toContain("FPU");
   expect(isOutlined(fpu)).toBe(true);
 
   pick(fpu, "LONG_SLIT_0_50");
 
   expect(isOutlined(fpu)).toBe(false);
+});
+
+test("a required field left empty is outlined once it is left, not before", async () => {
+  const { wavelength } = await renderNewLongSlit();
+  const window = wavelength.ownerDocument.defaultView;
+
+  typeIn(wavelength, "");
+  expect(isOutlined(wavelength)).toBe(false);
+
+  wavelength.dispatchEvent(new window.Event("blur"));
+  expect(isOutlined(wavelength)).toBe(true);
 });
 
 test("the FPU and filter chosen are what is sent, and no filter until one is chosen", async () => {
@@ -1407,11 +1430,12 @@ test("choosing a filter puts in the wavelength recommended with it, with no note
 });
 
 test("a filter recommending a wavelength it does not pass leaves it to be answered", async () => {
-  const { filter, wavelength } = await renderNewLongSlit();
+  const { form, filter, wavelength } = await renderNewLongSlit();
 
   pick(filter, "RG780");
 
-  expect(wavelength.value).toBe("");
+  expect([wavelength.value, isOutlined(wavelength)]).toEqual(["", false]);
+  expect(form.checkRequired()).toContain("Central λ");
   expect(isOutlined(wavelength)).toBe(true);
 });
 
@@ -1897,14 +1921,66 @@ test("a new long slit observation lists what each filter passes and each slit re
   expect(filter.tomselect.control.querySelector(".item").textContent).toBe("None");
 });
 
-test("the slit stays outlined until one is chosen, drawn as it is with Tom Select", async () => {
-  const { fpu } = await renderNewLongSlit();
+test("the slit is outlined once checked until one is chosen, drawn as it is with Tom Select", async () => {
+  const { form, fpu } = await renderNewLongSlit();
+  const outlined = () => fpu.tomselect.wrapper.classList.contains("border-danger");
 
-  expect(fpu.tomselect.wrapper.classList.contains("border-danger")).toBe(true);
+  expect(outlined()).toBe(false);
+  form.checkRequired();
+  expect(outlined()).toBe(true);
 
   fpu.tomselect.setValue("LONG_SLIT_1_00");
 
-  expect(fpu.tomselect.wrapper.classList.contains("border-danger")).toBe(false);
+  expect(outlined()).toBe(false);
+});
+
+/** A controller whose form leaves `missing` empty, and what it sends and shows. */
+function controllerMissing(missing) {
+  const window = buildWindow();
+  const callbacks = {};
+  const result = { sent: false, shown: [] };
+  const send = async () => ((result.sent = true), {});
+  const model = { updateOnGppNormalObservation: send, createTooObservation: send };
+  const view = {
+    bindCallback: (name, handler) => (callbacks[name] = handler),
+    render: (command) =>
+      ({ getFormData: new window.FormData(), checkRequired: missing })[command],
+  };
+  const modal = { show: (options) => result.shown.push(options) };
+  new (window.eval("GPPController"))(model, view, { modal });
+  return { callbacks, result };
+}
+
+/** The texts of a modal, without its markup. */
+const textsOf = (html) =>
+  [...new JSDOM(html).window.document.querySelectorAll("span, p, li")]
+    .map((element) => element.textContent.trim())
+    .filter(Boolean);
+
+test("Update with required fields empty sends nothing and lists them", async () => {
+  const { callbacks, result } = controllerMissing(["Central λ", "Exposure Time"]);
+
+  await callbacks.updateObservation();
+
+  expect(result.sent).toBe(false);
+  expect(textsOf(result.shown[0].title)).toContain("Missing required fields");
+  expect(textsOf(result.shown[0].body)).toEqual([
+    "Fill in the following fields, then update the observation again:",
+    "Central λ",
+    "Exposure Time",
+  ]);
+});
+
+test("Create with a required field empty sends nothing and names it", async () => {
+  const { callbacks, result } = controllerMissing(["FPU"]);
+
+  await callbacks.createAndSaveTooObservation();
+
+  expect(result.sent).toBe(false);
+  expect(textsOf(result.shown[0].body)).toEqual([
+    "Fill in the following field, then create the observation again:",
+    "FPU",
+  ]);
 });
 
 /**

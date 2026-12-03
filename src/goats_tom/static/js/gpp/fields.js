@@ -71,6 +71,10 @@
  *
  * readOnly    : "normal" | "too" | "both" (optional)
  *     Whether the input is disabled (if omitted, then not read-only).
+ *
+ * required    : "normal" | "too" | "both" (optional)
+ *     Whether GPP needs a value: its label shows an asterisk, and it is
+ *     outlined once left empty or when the form is sent.
  */
 const SHARED_FIELDS = [
   // Details section.
@@ -201,6 +205,7 @@ const SHARED_FIELDS = [
     hasOverride: true,
     overridePlaceholder: "Using selected target's RA",
     targetValueKey: "ra",
+    required: "normal",
   },
   {
     labelText: "Declination",
@@ -212,6 +217,7 @@ const SHARED_FIELDS = [
     hasOverride: true,
     overridePlaceholder: "Using selected target's Dec",
     targetValueKey: "dec",
+    required: "normal",
   },
   {
     labelText: "μ Right Ascension",
@@ -448,14 +454,15 @@ function generateGmosLongSlitFields(site) {
       optionsFrom: "fpu",
       labels: Lookups[`gmos${site}BuiltinFpu`],
       colSize: "col-lg-6",
-      required: "too",
+      // GPP has no default for it, in either form.
+      required: "both",
     },
     {
       labelText: "Central λ",
       path: `${obsPath}.centralWavelength.nanometers`,
       id: "centralWavelength",
       suffix: "nm",
-      required: "too",
+      required: "both",
     },
     {
       labelText: "λ Dithers",

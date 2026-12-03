@@ -230,6 +230,32 @@ class ObservationForm {
   }
 
   /**
+   * Check the required fields before the form is sent: outline those left
+   * empty, open their sections and bring the first into view.
+   * @returns {!Array<string>} The names of the empty ones, in form order.
+   */
+  checkRequired() {
+    if (!this.#form) return [];
+    const missing = Utils.checkRequired(this.#form);
+    // A select drawn with Tom Select shows its outline on what is drawn.
+    this.#form.querySelectorAll("select").forEach((select) =>
+      select.tomselect?.wrapper.classList.toggle(
+        "border-danger",
+        select.classList.contains("border-danger"),
+      ),
+    );
+    this.#openSectionsWith(missing);
+    missing[0]?.scrollIntoView?.({ block: "center" });
+    return missing.map(
+      (control) =>
+        control.labels?.[0]?.textContent ??
+        control.getAttribute("aria-label") ??
+        control.closest('[class*="col-"]')?.querySelector(".form-label")?.textContent ??
+        control.name,
+    );
+  }
+
+  /**
    * The observing mode of an observation that GOATS cannot edit, because it has
    * no fields for that mode and the server cannot save it. A calibration is not
    * edited but for its state, which any mode allows, and an observation with no
@@ -413,13 +439,19 @@ class ObservationForm {
       controlInput: '<input type="text" autocomplete="off" size="1" readonly />',
       render: { option, item },
     });
-    // The form outlines the select until it is answered; the widget is what shows.
+    // The form outlines the select once it is left unanswered; the widget is
+    // what shows, and what is left.
     const outline = () =>
       tomSelect.wrapper.classList.toggle(
         "border-danger",
         select.classList.contains("border-danger"),
       );
     select.addEventListener("change", outline);
+    tomSelect.on("blur", () => {
+      select.dataset.left = "true";
+      Utils.recheckRequired(select);
+      outline();
+    });
     outline();
   }
 
@@ -746,8 +778,20 @@ class ObservationForm {
    * @private
    */
   #openIncompleteSections() {
+    const empty = [...this.#form.querySelectorAll('[aria-required="true"]')].filter(
+      (control) => !control.disabled && !String(control.value ?? "").trim(),
+    );
+    this.#openSectionsWith(empty);
+  }
+
+  /**
+   * Open the sections holding any of these controls.
+   * @param {!Array<HTMLElement>} controls
+   * @private
+   */
+  #openSectionsWith(controls) {
     this.#sections.forEach(({ body, setExpanded }) => {
-      if (!body.querySelector('[aria-required="true"].border-danger')) return;
+      if (!controls.some((control) => body.contains(control))) return;
       body.classList.add("show");
       setExpanded(true);
     });

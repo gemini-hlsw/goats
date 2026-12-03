@@ -973,6 +973,9 @@ class GPPView {
       case "getFormData":
         return this.#getFormData();
 
+      case "checkRequired":
+        return this.#form?.checkRequired() ?? [];
+
       default:
         console.warn(`[GPPView] Unknown render command: ${viewCmd}`);
         break;
@@ -1245,6 +1248,7 @@ class GPPController {
       // Don't refresh observations or disable buttons, just return.
       return;
     }
+    if (this.#missingRequired("update")) return;
 
     const { ACTIONS } = GPPController;
     // Of a calibration, only the state is updated.
@@ -1290,6 +1294,7 @@ class GPPController {
       // Don't refresh observations or disable buttons, just return.
       return;
     }
+    if (this.#missingRequired("create")) return;
 
     const finish = this.#startProgress(GPPController.ACTIONS.create, formData);
 
@@ -1301,27 +1306,48 @@ class GPPController {
   }
 
   /**
-   * Shows a modal indicating that the observation form is missing or incomplete.
+   * Whether the form leaves something GPP needs empty, which it then says. The
+   * form outlines those fields and brings the first into view.
+   * @param {string} verb - What the user asked for: "update" or "create".
+   * @returns {boolean}
+   * @private
+   */
+  #missingRequired(verb) {
+    const missing = this.#view.render("checkRequired") ?? [];
+    if (!missing.length) return false;
+    const fields = missing.length === 1 ? "field" : "fields";
+    this.#showMissingFormModal(
+      "Missing required fields",
+      `Fill in the following ${fields}, then ${verb} the observation again:`,
+      missing,
+    );
+    return true;
+  }
+
+  /**
+   * Shows a modal indicating that the observation form is missing or incomplete, in
+   * the look of a request's result.
    * @param {string} title - The title to display in the modal.
-   * @param {string} subtitle - The subtitle to display in the modal.
+   * @param {string} lead - What is wrong or what to do.
+   * @param {!Array<string>} [fields] - The fields to fill in, when known.
    * @returns {void}
    * @private
    */
-  #showMissingFormModal(title, subtitle) {
+  #showMissingFormModal(title, lead, fields = []) {
+    const escape = Utils.escapeHTML;
+    const list = fields.length
+      ? `<ul class="gpp-result-reasons mb-0">${fields.map((field) => `<li>${escape(field)}</li>`).join("")}</ul>`
+      : '<p class="gpp-why-note">Please fill out the observation form before submitting.</p>';
+    // The title's icon is the warning: no card, as there are no steps to set it apart from.
     this.#modal.show({
-      title,
+      title: GPPController.#renderTitle("warning", title),
       body: `
-      <div class="text-center">
-        <p class="fst-italic">${subtitle}</p>
-        <p>Please fill out the observation form before submitting.</p>
-      </div>
-    `,
+        <div class="gpp-result gpp-result-warning" role="alert">
+          <p class="mb-0">${escape(lead)}</p>
+          ${list}
+        </div>`,
       backdrop: "static",
-      dialogClasses: [
-        "modal-dialog-centered",
-        "modal-dialog-scrollable",
-        "modal-lg",
-      ],
+      dialogClasses: ["modal-dialog-centered", "modal-lg", "gpp-result-dialog"],
     });
   }
 
