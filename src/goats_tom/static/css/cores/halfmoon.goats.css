@@ -1545,6 +1545,13 @@ main:has(.status-table) {
   width: 100%;
 }
 
+/* A field GPP needs says so in its label, before anything is wrong with it. */
+.form-label:has(~ [aria-required="true"], ~ * [aria-required="true"])::after {
+  color: var(--bs-danger);
+  content: "*";
+  margin-left: 0.2em;
+}
+
 /* The sky: the target's image, with the slit drawn over it, centred in its
    column. Its label and note take its width, so they line up with its edges. */
 .gpp-sky-part {

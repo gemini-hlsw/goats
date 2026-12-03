@@ -321,6 +321,8 @@ class SEDRegistry {
     input.min = "0";
     input.value = Number.isFinite(data) ? data : "10000";
     input.disabled = readOnly;
+    // A black body has no temperature by default.
+    if (!readOnly) Utils.markRequired(input);
     const suffix = Utils.createElement("span", "input-group-text");
     suffix.textContent = "K";
     inputGroup.append(input, suffix);

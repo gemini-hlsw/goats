@@ -252,7 +252,9 @@ class Utils {
   /**
    * Ask for a control that has to be answered, and keep asking until it is.
    *
-   * The control is outlined while it is empty, the way the Blanco form does it.
+   * Its label shows an asterisk from the start. The control is outlined only
+   * once it is left empty, or when the form is checked before being sent: red
+   * on a form just opened would read as a mistake nobody made.
    *
    * @param {HTMLElement} input - The control that has to be filled in.
    * @returns {void}
@@ -265,9 +267,13 @@ class Utils {
     // Colour is not something a screen reader can read out.
     input.setAttribute("aria-required", "true");
     if (!alreadyAsked) {
-      ["input", "change", "blur"].forEach((event) =>
+      ["input", "change"].forEach((event) =>
         input.addEventListener(event, () => Utils.recheckRequired(input))
       );
+      input.addEventListener("blur", () => {
+        input.dataset.left = "true";
+        Utils.recheckRequired(input);
+      });
     }
     Utils.recheckRequired(input);
   }
@@ -276,7 +282,8 @@ class Utils {
    * Look again at whether a required control is still empty.
    *
    * A value can be filled in without anybody typing it, and no event is raised
-   * for that, so whoever writes the value says when to look again.
+   * for that, so whoever writes the value says when to look again. It is
+   * outlined only once it has been left, or checked.
    *
    * @param {HTMLElement} input - The control to look at.
    * @returns {void}
@@ -284,7 +291,25 @@ class Utils {
   static recheckRequired(input) {
     if (!input || input.getAttribute("aria-required") !== "true") return;
     const empty = !String(input.value ?? "").trim();
-    input.classList.toggle("border-danger", empty);
+    input.classList.toggle("border-danger", empty && input.dataset.left === "true");
+  }
+
+  /**
+   * Check every required control on show under a node, as before sending it,
+   * and outline those left empty.
+   *
+   * @param {HTMLElement} root - Where to look.
+   * @returns {!Array<HTMLElement>} The empty ones, in the order they come.
+   */
+  static checkRequired(root) {
+    const asked = [...root.querySelectorAll('[aria-required="true"]')].filter(
+      (input) => !input.disabled && !input.closest(".d-none")
+    );
+    asked.forEach((input) => {
+      input.dataset.left = "true";
+      Utils.recheckRequired(input);
+    });
+    return asked.filter((input) => !String(input.value ?? "").trim());
   }
 
   /**
@@ -296,6 +321,7 @@ class Utils {
   static clearRequired(input) {
     if (!input) return;
     input.removeAttribute("aria-required");
+    delete input.dataset.left;
     input.classList.remove("border-danger");
   }
 }

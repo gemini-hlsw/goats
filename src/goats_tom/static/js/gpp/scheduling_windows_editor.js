@@ -122,6 +122,10 @@ class SchedulingWindowsEditor {
     this.#tableBox.append(this.#list);
     const separator = Utils.createElement("hr", ["my-1"]);
     this.#tableBox.append(separator);
+    // What follows adds a window, apart from the list of those there are.
+    const heading = Utils.createElement("div", ["form-label", "mb-0"]);
+    heading.textContent = "New window";
+    this.#tableBox.append(heading);
     this.#tableBox.append(this.#buildTypeControls());
     this.#tableBox.append(this.#buildFromAndModeControls());
     // Wire behavior once controls are in the DOM

@@ -1,0 +1,1 @@
+Updated the GPP form: required fields are marked with an asterisk and highlighted only when left empty or on submit, Update and Create now list the missing fields, and a new scheduling window is labeled
