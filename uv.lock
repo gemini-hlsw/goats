@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
@@ -2177,7 +2177,7 @@ requires-dist = [
     { name = "djangorestframework", specifier = "==3.18.2" },
     { name = "dramatiq", extras = ["redis", "watch"], specifier = ">=1.18.0,<2" },
     { name = "dramatiq-abort", specifier = ">=1.2.1" },
-    { name = "gpp-client", specifier = "==26.11.3.dev3" },
+    { name = "gpp-client", specifier = "==26.12.0" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "jdaviz", git = "https://github.com/spacetelescope/jdaviz?tag=v5.0.2" },
     { name = "marshmallow", specifier = "==3.26.2" },
@@ -2219,7 +2219,7 @@ notebook = [{ name = "ipykernel", specifier = ">=7.3.0" }]
 
 [[package]]
 name = "gpp-client"
-version = "26.11.3.dev3"
+version = "26.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2232,9 +2232,9 @@ dependencies = [
     { name = "typer" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1c/ff/21c71cda3f27b12b1e79280224e08f6875513bbc1003a73334b8f14cb49b/gpp_client-26.11.3.dev3.tar.gz", hash = "sha256:96fc6069123acd54568a3c5a3e6585efebc0408272375ccb54ce81c49733db87", size = 263806, upload-time = "2026-11-26T17:32:23.360Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/25/f2/ebd3a64107bec077a256d70e574aa749ae73734b5253e9affc16971d3f3c/gpp_client-26.12.0.tar.gz", hash = "sha256:2aa7867d2745000f1be9a6bb991875876ff6bb7c9b8b8c3172296593c908c8d4", size = 255958, upload-time = "2026-12-04T15:10:31.45Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/ff/247fed85c897d1e7fb0ed29e5b91aee7684117251c31872521caf20caa60/gpp_client-26.11.3.dev3-py3-none-any.whl", hash = "sha256:217622bffe359b6429545ffd2e6431eb75d661f90c82759759899d72ea37afc0", size = 302961, upload-time = "2026-11-26T17:32:22.151Z" },
+    { url = "https://files.pythonhosted.org/packages/77/0e/12b90cfb5132281f1e10c66ab2eb66154a3017481f53176a1c6039a6907b/gpp_client-26.12.0-py3-none-any.whl", hash = "sha256:24afd2313021ba8cb5a634382b01d9bd4f9902a338e90dbfb77b83e7bd407d76", size = 295141, upload-time = "2026-12-04T15:10:30.345Z" },
 ]
 
 [[package]]
