@@ -477,8 +477,10 @@ class ObservationForm {
    * spectrum falls on GMOS' three CCDs at each λ dither, between dashed lines
    * at the bounds of what the filter passes: grey where the filter blocks it,
    * and a thin line above twice the filter's cut-on, where the fainter second
-   * order falls on the first. The axis marks the central λ. Redrawn as the filter, the wavelengths or
-   * the dithers change.
+   * order falls on the first. The axis marks the central λ, both axes are
+   * titled, and a key over the rows names the marks drawn, all in a frame like
+   * the form's fields. Redrawn as the filter, the wavelengths or the dithers
+   * change.
    * @param {?Object} observation
    * @private
    */
@@ -495,7 +497,28 @@ class ObservationForm {
     if (!passes || !span || !input || !filter || !after) return;
 
     const { col, draw, note } = ObservationForm.#figure("Coverage", "col-12");
+    draw.classList.add("gpp-figure-cov");
+    // The rows' title, with the key at its right; under it when the line is short.
+    const head = Utils.createElement("div", ["gpp-cov-head"]);
+    const title = Utils.createElement("span");
+    title.textContent = "λ dither (nm)";
+    const legend = Utils.createElement("div", ["gpp-cov-legend"]);
+    head.append(title, legend);
+    const plot = Utils.createElement("div");
+    draw.append(head, plot);
     after.after(col);
+    // The key's swatches, in the classes of what they stand for.
+    const keys = [
+      ["on", '<rect class="gpp-cov-on" width="14" height="10"></rect>', "Observed"],
+      ["off", '<rect class="gpp-cov-off" width="14" height="10"></rect>', "Blocked by filter"],
+      [
+        "second",
+        '<rect class="gpp-cov-on" width="14" height="10"></rect>' +
+          '<rect class="gpp-cov-second" width="14" height="3"></rect>',
+        "Second order",
+      ],
+      ["range", '<line class="gpp-cov-range" x1="7" x2="7" y1="-1" y2="11"></line>', "Filter limits"],
+    ];
 
     const { chip, gap } = Lookups[`gmos${site}Ccds`];
     const perPixel = span / (3 * chip + 2 * gap);
@@ -516,14 +539,16 @@ class ObservationForm {
     let width = 640;
     const x = (nm) =>
       left + ((Math.min(Math.max(nm, lo), hi) - lo) / (hi - lo)) * (width - left - right);
-    const rect = ([a, b], y, h, paint) =>
-      x(b) - x(a) > 0.2
-        ? `<rect ${paint} x="${x(a).toFixed(1)}" y="${y}" ` +
-          `width="${(x(b) - x(a)).toFixed(1)}" height="${h}"></rect>`
+    // On whole pixels, so its edges stay sharp; nothing when narrower than one.
+    const rect = ([a, b], y, h, paint) => {
+      const [from, to] = [Math.round(x(a)), Math.round(x(b))];
+      return to > from
+        ? `<rect ${paint} x="${from}" y="${y}" width="${to - from}" height="${h}"></rect>`
         : "";
+    };
 
     const render = () => {
-      width = Math.round(draw.clientWidth) || width;
+      width = Math.round(plot.clientWidth) || width;
       const center = Number(input.value);
       const steps = ObservationForm.#numbers(dithers.value || dithers.placeholder).filter(
         Number.isFinite,
@@ -532,10 +557,13 @@ class ObservationForm {
       const pass = passes[filter.value];
       const second = pass ? 2 * pass.min : Infinity;
 
-      const [top, height, pitch] = [18, 10, 15];
+      // Room over the rows, where the filter's limits start.
+      const [top, height, pitch] = [14, 10, 15];
       const bottom = top + (offsets.length - 1) * pitch + height;
       const axis = bottom + 10;
-      // The drawing in place, over the wavelength axis.
+      // What is drawn, for the key.
+      const drawn = new Set();
+      // The drawing in place, over the titled wavelength axis, and its key.
       const show = (drawing) => {
         let svg =
           drawing +
@@ -545,27 +573,42 @@ class ObservationForm {
             `<line class="gpp-fig-axis" x1="${x(nm)}" x2="${x(nm)}" y1="${axis}" y2="${axis + 3}"></line>` +
             `<text class="gpp-fig-text" x="${x(nm)}" y="${axis + 14}" text-anchor="middle">${nm}</text>`;
         }
-        svg += `<text class="gpp-fig-text" x="${x(hi)}" y="${axis + 14}" text-anchor="end">nm</text>`;
-        draw.innerHTML =
-          `<svg class="gpp-fig-svg" viewBox="0 0 ${width} ${axis + 18}" role="img" ` +
-          `aria-label="Where the spectrum falls on the CCDs">${svg}</svg>`;
+        svg +=
+          `<text class="gpp-fig-text" x="${(x(lo) + x(hi)) / 2}" y="${axis + 30}" ` +
+          `text-anchor="middle">Wavelength (nm)</text>`;
+        plot.innerHTML =
+          `<svg class="gpp-fig-svg" viewBox="0 0 ${width} ${axis + 34}" role="img" ` +
+          `aria-label="Spectral coverage on the CCDs for each wavelength dither">${svg}</svg>`;
+        legend.innerHTML = keys
+          .filter(([key]) => drawn.has(key))
+          .map(
+            ([, swatch, text]) =>
+              `<span class="gpp-cov-key"><svg class="gpp-cov-swatch" width="14" height="10" ` +
+              `viewBox="0 0 14 10" aria-hidden="true">${swatch}</svg>${text}</span>`,
+          )
+          .join("");
       };
-      // The bounds of what the filter passes, dashed up from the axis.
-      let svg = "";
+      // The bounds of what the filter passes, dashed up from the axis over the rows.
+      let limits = "";
       for (const nm of pass ? [pass.min, pass.max] : []) {
         if (nm > lo && nm < hi) {
-          svg +=
-            `<line class="gpp-cov-range" x1="${x(nm)}" x2="${x(nm)}" ` +
+          limits +=
+            `<line class="gpp-cov-range" x1="${Math.round(x(nm))}" x2="${Math.round(x(nm))}" ` +
             `y1="${top - 8}" y2="${axis}"></line>`;
+          drawn.add("range");
         }
       }
       // With no central λ yet, the drawing stays, with what the filter passes.
-      if (!input.value.trim() || !Number.isFinite(center)) {
-        show(svg);
-        note.textContent = "Give a central λ to see where the spectrum falls.";
+      const empty = !input.value.trim() || !Number.isFinite(center);
+      // No rows to title; it keeps its room, so the key stays at the right.
+      title.classList.toggle("invisible", empty);
+      if (empty) {
+        show(limits);
+        note.textContent = "Enter a central wavelength to preview spectral coverage.";
         return;
       }
       const reached = [];
+      let svg = "";
       offsets.forEach((offset, i) => {
         const y = top + i * pitch;
         const sign = offset > 0 ? "+" : offset < 0 ? "−" : "";
@@ -575,36 +618,48 @@ class ObservationForm {
         chips(center + offset).forEach((range) => {
           const lit = pass ? clip(range, [pass.min, pass.max]) : range;
           const bad = pass ? clip(range, [Math.max(pass.min, second), pass.max]) : [0, 0];
-          svg += rect(range, y, height, 'class="gpp-cov-off"');
-          svg += rect(lit, y, height, 'class="gpp-cov-on"');
-          svg += rect(bad, y, 3, 'class="gpp-cov-second"');
+          // Grey only where the filter blocks, never under the lit part.
+          const blocked = pass
+            ? [clip(range, [-Infinity, pass.min]), clip(range, [pass.max, Infinity])]
+            : [];
+          const marks = {
+            off: blocked.map((part) => rect(part, y, height, 'class="gpp-cov-off"')).join(""),
+            on: rect(lit, y, height, 'class="gpp-cov-on"'),
+            second: rect(bad, y, 3, 'class="gpp-cov-second"'),
+          };
+          for (const [key, mark] of Object.entries(marks)) {
+            svg += mark;
+            if (mark) drawn.add(key);
+          }
           if (lit[1] > lit[0]) reached.push(lit);
         });
       });
+      svg += limits;
       // The central λ, marked on the axis.
       if (center >= lo && center <= hi) {
         svg +=
           `<path class="gpp-cov-center" d="M${x(center) - 4} ${axis - 7}h8l-4 5z">` +
-          `<title>Central λ, ${center} nm</title></path>`;
+          `<title>Central wavelength: ${center} nm</title></path>`;
       }
       show(svg);
 
-      // Under it, in words: the λ range, the gaps, the second order.
+      // Under it, in words: the λ range (≈, as the dispersion is taken as constant),
+      // the gaps, the second order.
       const parts = [];
       if (reached.length) {
         const from = Math.max(lo, Math.min(...reached.map((r) => r[0])));
         const to = Math.min(hi, Math.max(...reached.map((r) => r[1])));
-        parts.push(`λ range: ${Math.round(from)}–${Math.round(to)} nm`);
+        parts.push(`Observed: ≈${Math.round(from)}–${Math.round(to)} nm`);
       } else {
-        parts.push("nothing the filter passes");
+        parts.push("No spectral coverage within the filter passband");
       }
       const covered = ([a, b], except) =>
         offsets.some((s, j) => j !== except && chips(center + s).some(([c, d]) => c <= a && d >= b));
       const filled =
         offsets.length > 1 && offsets.every((s, i) => gaps(center + s).every((g) => covered(g, i)));
-      parts.push(filled ? "the dithers fill the CCD gaps" : "the CCD gaps stay");
+      parts.push(filled ? "CCD gaps covered" : "Uncovered CCD gaps remain");
       const reach = Math.max(...chips(center + Math.max(...offsets)).map((r) => r[1]));
-      if (pass && second < Math.min(reach, pass.max)) parts.push(`second order above ${second} nm`);
+      if (pass && second < Math.min(reach, pass.max)) parts.push(`Second order above ${second} nm`);
       note.textContent = parts.join(" · ");
     };
     this.#form.addEventListener("input", render);
@@ -614,9 +669,9 @@ class ObservationForm {
       // In the next frame: drawing changes its height, which the observer sees.
       new ResizeObserver(() =>
         requestAnimationFrame(() => {
-          if (Math.round(draw.clientWidth) !== width) render();
+          if (Math.round(plot.clientWidth) !== width) render();
         }),
-      ).observe(draw);
+      ).observe(plot);
     }
     render();
   }
