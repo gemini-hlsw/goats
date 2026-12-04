@@ -44,7 +44,7 @@ dependencies = [
     "jdaviz==5.0.2",
     "httpx>=0.28.1",
 ]
-version = "26.11.0"
+version = "26.12.0"
 
 [project.urls]
 Homepage = "https://github.com/gemini-hlsw/goats"

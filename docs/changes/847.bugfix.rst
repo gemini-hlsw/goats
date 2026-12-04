@@ -1,1 +1,0 @@
-Fixed GPP observations list mixing observations from two programs after switching programs quickly

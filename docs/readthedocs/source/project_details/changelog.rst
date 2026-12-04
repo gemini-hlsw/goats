@@ -3,6 +3,51 @@ Full Changelog
 ==============
 
 .. towncrier release notes start
+Version 26.12.0 (2026-12-04)
+============================
+
+New Features
+------------
+
+- Added display of coverage and slit on the sky in the GPP form (`PR #845 <https://github.com/gemini-hlsw/goats/pull/845>`_)
+- Added the ability to edit the filter and FPU of existing GMOS long slit observations (`PR #846 <https://github.com/gemini-hlsw/goats/pull/846>`_)
+
+
+Changes
+-------
+
+- Added a message informing users when GOATS cannot edit an observation with an unsupported observing mode (`PR #830 <https://github.com/gemini-hlsw/goats/pull/830>`_)
+- Updated the workflow state selector to show only the states allowed by GPP (`PR #832 <https://github.com/gemini-hlsw/goats/pull/832>`_)
+- Added explanations of why each step of a GPP update failed (`PR #833 <https://github.com/gemini-hlsw/goats/pull/833>`_)
+- Updated the GPP result title to describe what happened (`PR #834 <https://github.com/gemini-hlsw/goats/pull/834>`_)
+- Updated the GPP result to show each step, its reasons, and the resulting state (`PR #837 <https://github.com/gemini-hlsw/goats/pull/837>`_)
+- Improved the GMOS long slit ToO form with updated FPU and filter options, recommended wavelength, and default dithers (`PR #840 <https://github.com/gemini-hlsw/goats/pull/840>`_)
+- Made the GPP observation form easier to read (`PR #844 <https://github.com/gemini-hlsw/goats/pull/844>`_)
+- Made the coverage and sky figures clearer (`PR #852 <https://github.com/gemini-hlsw/goats/pull/852>`_)
+- Updated the GPP form: required fields are marked with an asterisk and highlighted only when left empty or on submit, Update and Create now list the missing fields, and a new scheduling window is labeled (`PR #853 <https://github.com/gemini-hlsw/goats/pull/853>`_)
+
+
+Bug Fixes
+---------
+
+- Fixed the observation workflow state being reset when the user did not change it (`PR #831 <https://github.com/gemini-hlsw/goats/pull/831>`_)
+- Fixed the form being cleared when a GPP request failed (`PR #836 <https://github.com/gemini-hlsw/goats/pull/836>`_)
+- Fixed the blackbody temperature being lost when updating an observation (`PR #841 <https://github.com/gemini-hlsw/goats/pull/841>`_)
+- Fixed hour angle range observations opening as an empty airmass range in the GPP form (`PR #842 <https://github.com/gemini-hlsw/goats/pull/842>`_)
+- Fixed GPP dithers and offsets being overwritten when the user did not change them (`PR #843 <https://github.com/gemini-hlsw/goats/pull/843>`_)
+- Fixed GPP observations list mixing observations from two programs after switching programs quickly (`PR #847 <https://github.com/gemini-hlsw/goats/pull/847>`_)
+- Fixed the GPP form offering every filter when the B1200 grating was selected (`PR #848 <https://github.com/gemini-hlsw/goats/pull/848>`_)
+- Fixed fields being changed in the GPP form when GPP did not provide their available choices (`PR #849 <https://github.com/gemini-hlsw/goats/pull/849>`_)
+- Fixed brightness edits being lost for targets with a spectral energy distribution (SED) that GOATS cannot edit (`PR #850 <https://github.com/gemini-hlsw/goats/pull/850>`_)
+- Fixed empty science band in new ToO creation when the program has no observations (`PR #851 <https://github.com/gemini-hlsw/goats/pull/851>`_)
+
+
+Other
+-----
+
+- Added GPP request progress updates to the real-time notifications (`PR #835 <https://github.com/gemini-hlsw/goats/pull/835>`_)
+
+
 Version 26.11.0 (2026-11-09)
 ============================
 

@@ -1,1 +1,0 @@
-Fixed fields being changed in the GPP form when GPP did not provide their available choices

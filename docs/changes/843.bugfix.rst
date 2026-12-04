@@ -1,1 +1,0 @@
-Fixed GPP dithers and offsets being overwritten when the user did not change them

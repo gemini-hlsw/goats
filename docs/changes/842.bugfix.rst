@@ -1,1 +1,0 @@
-Fixed hour angle range observations opening as an empty airmass range in the GPP form
