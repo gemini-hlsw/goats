@@ -1624,6 +1624,44 @@ main:has(.status-table) {
   fill: var(--bs-body-color);
 }
 
+/* The coverage, framed like the form's fields. */
+.gpp-figure-cov {
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--bs-border-radius);
+  padding: 0.75rem;
+}
+
+/* In the frame, the rows' title, with the key at its right; under it on a
+   short line. In the drawing's text. */
+.gpp-cov-head {
+  align-items: baseline;
+  color: var(--bs-secondary-color);
+  column-gap: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+}
+
+/* The coverage's key: a swatch beside each mark's name. */
+.gpp-cov-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+}
+
+.gpp-cov-key {
+  align-items: center;
+  display: inline-flex;
+  gap: 0.375rem;
+}
+
+.gpp-cov-swatch {
+  flex: none;
+  overflow: visible;
+}
+
 /* Faint when the angle is left to when it is observed. */
 .gpp-sky-slit {
   fill: var(--bs-primary);
