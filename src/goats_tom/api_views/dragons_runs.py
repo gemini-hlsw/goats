@@ -26,6 +26,9 @@ from goats_tom.utils import get_recipes_and_primitives
 
 logger = logging.getLogger(__name__)
 
+SKIP_MISSING = "no longer on disk"
+SKIP_UNREADABLE = "cannot be read as Gemini data"
+
 
 class DRAGONSRunsViewSet(
     mixins.CreateModelMixin,
@@ -67,6 +70,12 @@ class DRAGONSRunsViewSet(
 
         return queryset
 
+    def create(self, request, *args, **kwargs) -> Response:
+        """Create a run and report the files skipped during initialization."""
+        response = super().create(request, *args, **kwargs)
+        response.data["skipped_files"] = self.skipped_files
+        return response
+
     def perform_create(self, serializer: DRAGONSRunSerializer) -> None:
         """Perform the creation of a `DRAGONSRun` instance using the provided
         serializer, initialize its directory, and link related DataProducts.
@@ -77,19 +86,25 @@ class DRAGONSRunsViewSet(
             The serializer containing the validated data for creating a `DRAGONSRun`.
 
         """
+        self.skipped_files = []
         with transaction.atomic():
             dragons_run = serializer.save()
             try:
-                self._initialize(dragons_run)
+                self._initialize(dragons_run, self.skipped_files)
             except Exception as e:
                 logger.exception("DRAGONS run initialization failed, cleaning up...")
                 self.perform_destroy(dragons_run)
-                exc = APIException(f"Failed to initialize DRAGONS run: {str(e)}")
+                exc = APIException(
+                    {
+                        "detail": "DRAGONS run initialization failed.",
+                        "skipped_files": self.skipped_files,
+                    }
+                )
                 exc.status_code = 500
                 raise exc from e
         logger.info("DRAGONS run initialized successfully.")
 
-    def _initialize(self, dragons_run: DRAGONSRun) -> None:
+    def _initialize(self, dragons_run: DRAGONSRun, skipped_files: list) -> None:
         """Initializes everything.
 
         This method sets up the output directory, creates a calibration manager
@@ -107,6 +122,9 @@ class DRAGONSRunsViewSet(
         ----------
         dragons_run : `DRAGONSRun`
             The DRAGONS run instance for which recipes are being initialized.
+        skipped_files : `list`
+            Filled in place with a ``{"file", "reason"}`` dict for each data product
+            that astrodata could not read.
 
         Raises
         ------
@@ -153,6 +171,14 @@ class DRAGONSRunsViewSet(
                     "Skipping file %s, as it cannot be read as a Gemini file: %s",
                     data_product.get_file_name(),
                     e,
+                )
+                skipped_files.append(
+                    {
+                        "file": data_product.get_file_name(),
+                        "reason": SKIP_MISSING
+                        if isinstance(e, FileNotFoundError)
+                        else SKIP_UNREADABLE,
+                    }
                 )
                 continue
 

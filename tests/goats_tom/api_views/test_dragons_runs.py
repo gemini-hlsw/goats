@@ -158,7 +158,36 @@ class TestDRAGONSRunViewSet(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(DRAGONSRun.objects.count(), 1)
         self.assertEqual(DRAGONSRun.objects.get().run_id, "test-run")
+        self.assertEqual(response.data["skipped_files"], [])
         mock_initialize.assert_called_once()
+
+    @patch.object(DRAGONSRun._meta.get_field("version"), "default", lambda: "0.0.0")
+    @patch("goats_tom.api_views.dragons_runs.DRAGONSRunsViewSet._initialize")
+    def test_perform_create_success_reports_skipped_files(self, mock_initialize):
+        """Test the 201 body lists the files skipped during initialization."""
+        skipped = {"file": "bad.fits", "reason": "cannot be read as Gemini data"}
+        mock_initialize.side_effect = lambda run, skipped_files: skipped_files.append(
+            skipped
+        )
+        target = SiderealTargetFactory.create()
+        observation_record = ObservingRecordFactory.create(target_id=target.id)
+        DataProductFactory.create(observation_record=observation_record)
+        data = {
+            "observation_record": observation_record.id,
+            "run_id": "test-run",
+            "config_filename": "test-config",
+            "output_directory": "output",
+            "cal_manager_filename": "test-cal-manager.db",
+            "log_filename": "test-log.log",
+        }
+
+        request = self.factory.post(reverse("dragonsruns-list"), data, format="json")
+        self.authenticate(request)
+
+        response = self.list_view(request)
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["skipped_files"], [skipped])
 
     @patch.object(DRAGONSRun._meta.get_field("version"), "default", lambda: "0.0.0")
     @patch("goats_tom.api_views.dragons_runs.DRAGONSRunsViewSet._initialize")
@@ -183,6 +212,49 @@ class TestDRAGONSRunViewSet(APITestCase):
         response = self.list_view(request)
 
         self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(
+            response.data, {"detail": "Initialization failed", "skipped_files": []}
+        )
+        self.assertEqual(DRAGONSRun.objects.count(), 0)
+
+    @patch.object(DRAGONSRun._meta.get_field("version"), "default", lambda: "0.0.0")
+    @patch("goats_tom.api_views.dragons_runs.DRAGONSRunsViewSet._initialize")
+    def test_perform_create_failure_reports_skipped_files(self, mock_initialize):
+        """Test the 500 body lists the files skipped before the failure."""
+        skipped = {"file": "bad.fits", "reason": "no longer on disk"}
+
+        def fail(run, skipped_files):
+            skipped_files.append(skipped)
+            raise RuntimeError(
+                "No files in this observation are compatible with DRAGONS."
+            )
+
+        mock_initialize.side_effect = fail
+        target = SiderealTargetFactory.create()
+        observation_record = ObservingRecordFactory.create(target_id=target.id)
+        DataProductFactory.create(observation_record=observation_record)
+        data = {
+            "observation_record": observation_record.id,
+            "run_id": "test-run",
+            "config_filename": "test-config",
+            "output_directory": "output",
+            "cal_manager_filename": "test-cal-manager.db",
+            "log_filename": "test-log.log",
+        }
+
+        request = self.factory.post(reverse("dragonsruns-list"), data, format="json")
+        self.authenticate(request)
+
+        response = self.list_view(request)
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(
+            response.data,
+            {
+                "detail": "No files in this observation are compatible with DRAGONS.",
+                "skipped_files": [skipped],
+            },
+        )
         self.assertEqual(DRAGONSRun.objects.count(), 0)
 
     @patch("goats_tom.api_views.dragons_runs.DataProduct.objects.filter")
@@ -194,7 +266,7 @@ class TestDRAGONSRunViewSet(APITestCase):
         viewset = DRAGONSRunsViewSet()
 
         with self.assertRaises(RuntimeError) as context:
-            viewset._initialize(dragons_run)
+            viewset._initialize(dragons_run, [])
 
         self.assertEqual(
             str(context.exception),
@@ -225,16 +297,34 @@ class TestDRAGONSRunViewSet(APITestCase):
                 dragons_run = DRAGONSRunFactory(observation_record=observation_record)
 
                 viewset = DRAGONSRunsViewSet()
+                skipped_files = []
 
                 with self.assertLogs(
                     "goats_tom.api_views.dragons_runs", level="WARNING"
                 ) as logs:
                     with self.assertRaises(RuntimeError) as context:
-                        viewset._initialize(dragons_run)
+                        viewset._initialize(dragons_run, skipped_files)
 
         self.assertEqual(
             str(context.exception),
             "No files in this observation are compatible with DRAGONS.",
+        )
+        self.assertCountEqual(
+            skipped_files,
+            [
+                {
+                    "file": text_product.get_file_name(),
+                    "reason": "cannot be read as Gemini data",
+                },
+                {
+                    "file": fits_product.get_file_name(),
+                    "reason": "cannot be read as Gemini data",
+                },
+                {
+                    "file": missing_product.get_file_name(),
+                    "reason": "no longer on disk",
+                },
+            ],
         )
         for product in (text_product, missing_product, fits_product):
             self.assertTrue(
@@ -287,8 +377,18 @@ class TestDRAGONSRunViewSet(APITestCase):
                     }
                 }
 
-                DRAGONSRunsViewSet()._initialize(dragons_run)
+                skipped_files = []
+                DRAGONSRunsViewSet()._initialize(dragons_run, skipped_files)
 
         files = DRAGONSFile.objects.filter(dragons_run=dragons_run)
         self.assertEqual(files.count(), 1)
         self.assertEqual(files.get().data_product, good_product)
+        self.assertEqual(
+            skipped_files,
+            [
+                {
+                    "file": bad_product.get_file_name(),
+                    "reason": "cannot be read as Gemini data",
+                }
+            ],
+        )
