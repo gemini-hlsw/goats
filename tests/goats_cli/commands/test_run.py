@@ -54,6 +54,7 @@ def base_mocks(mocker):
             return_value=Path("/fake/manage.py"),
         ),
         "sync_files": mocker.patch("goats_cli.commands.run.sync_goats_files"),
+        "migrations": mocker.patch("goats_cli.commands.run.run_migrations"),
         "collectstatic": mocker.patch("goats_cli.commands.run.run_collectstatic"),
         "subprocess_run": mocker.patch("goats_cli.commands.run.subprocess.run"),
         "check_port_not_in_use": mocker.patch(
@@ -291,6 +292,7 @@ def test_run_cli_basic_flow(mocker, cli_runner, base_mocks, responsive):
     base_mocks["check_version"].assert_called_once()
     base_mocks["validate_project_structure"].assert_called_once()
     base_mocks["sync_files"].assert_called_once()
+    base_mocks["migrations"].assert_called_once_with(Path("/fake/manage.py"))
     base_mocks["collectstatic"].assert_called_once()
 
     # Redis version check.
@@ -336,6 +338,34 @@ def test_run_cli_copier_failure(mocker, cli_runner, base_mocks):
 
     assert result.exit_code == 1
     # No processes should be started.
+    base_mocks["start_redis"].assert_not_called()
+    base_mocks["start_django"].assert_not_called()
+
+
+def test_run_cli_migrates_after_syncing_files(mocker, cli_runner, base_mocks):
+    """run applies migrations after refreshing the template files."""
+    calls = mocker.MagicMock()
+    calls.attach_mock(base_mocks["sync_files"], "sync_files")
+    calls.attach_mock(base_mocks["migrations"], "migrations")
+    calls.attach_mock(base_mocks["collectstatic"], "collectstatic")
+    mocker.patch("goats_cli.commands.run.time.sleep", side_effect=KeyboardInterrupt)
+
+    cli_runner.invoke(cli, ["run"])
+
+    assert [c[0] for c in calls.mock_calls] == [
+        "sync_files",
+        "migrations",
+        "collectstatic",
+    ]
+
+
+def test_run_cli_migration_failure(mocker, cli_runner, base_mocks):
+    """run exits without starting any process if the migrations fail."""
+    base_mocks["migrations"].side_effect = typer.Exit(1)
+
+    result = cli_runner.invoke(cli, ["run"])
+
+    assert result.exit_code == 1
     base_mocks["start_redis"].assert_not_called()
     base_mocks["start_django"].assert_not_called()
 

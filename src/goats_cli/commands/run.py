@@ -21,6 +21,7 @@ from goats_cli import output, utils
 from goats_cli.commands.common import (
     check_version,
     run_collectstatic,
+    run_migrations,
     validate_project_structure,
 )
 from goats_cli.config import config
@@ -345,6 +346,9 @@ def run(
     manage_file = validate_project_structure(project_path)
 
     sync_goats_files(project_path, goats_version, full_recopy=full_recopy)
+
+    # An upgraded GOATS may ship new migrations.
+    run_migrations(manage_file)
 
     run_collectstatic(manage_file)
 
