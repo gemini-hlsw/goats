@@ -360,7 +360,7 @@ class RunSetupModel {
   async submitForm(formData) {
     try {
       // Don't stringify the form.
-      await this.api.post(
+      const response = await this.api.post(
         `${this.url}?observation_record=${this._observationRecordId}`,
         formData,
         {},
@@ -371,21 +371,68 @@ class RunSetupModel {
         message: "The DRAGONS run has been successfully initialized.",
         color: "success",
       });
+      const skipped = response?.skipped_files ?? [];
+      if (skipped.length) {
+        window.toast?.show({
+          label: "Files Skipped",
+          message:
+            '<span class="d-block mb-1">The run was created without these files:</span>' +
+            this._skippedFilesList(skipped),
+          color: "warning",
+          autohide: false,
+          allowHtml: true,
+        });
+      }
       return;
     } catch (error) {
       console.error("Error initializing DRAGONS run:", error);
 
-      let message = "The DRAGONS run could not be initialized.";
+      let detail = "";
+      let skipped = [];
+      if (error instanceof Response) {
+        try {
+          const data = await error.json();
+          detail = data.detail ?? "";
+          skipped = data.skipped_files ?? [];
+        } catch {}
+      }
+
+      let message = Utils.escapeHTML(
+        "The DRAGONS run could not be initialized." +
+          (detail ? ` ${detail}` : "")
+      );
+      if (skipped.length) {
+        message =
+          `<span class="d-block mb-2">${message}</span>` +
+          '<span class="d-block mb-1">These files were left out:</span>' +
+          this._skippedFilesList(skipped);
+      }
 
       window.toast?.show({
         label: "Run Failed",
         message,
         color: "danger",
         autohide: false,
+        allowHtml: true,
       });
 
       return;
     }
+  }
+
+  /**
+   * Builds the HTML list of skipped files.
+   * @param {Array<{file: string, reason: string}>} skipped - The skipped files.
+   * @returns {string} The escaped HTML list.
+   */
+  _skippedFilesList(skipped) {
+    const items = skipped
+      .map(
+        ({ file, reason }) =>
+          `<li>${Utils.escapeHTML(String(file))}: ${Utils.escapeHTML(String(reason))}.</li>`
+      )
+      .join("");
+    return `<ul class="mb-0 ps-3">${items}</ul>`;
   }
 
   /**
