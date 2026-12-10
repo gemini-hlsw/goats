@@ -28,6 +28,45 @@ logger = logging.getLogger(__name__)
 
 SKIP_MISSING = "no longer on disk"
 SKIP_UNREADABLE = "cannot be read as Gemini data"
+RUN_FAILED_DETAIL = "An unexpected error occurred."
+
+
+class RunInitializationError(Exception):
+    """A run could not be initialized for a reason the user is told."""
+
+    detail = RUN_FAILED_DETAIL
+
+
+class NoCompatibleFilesError(RunInitializationError):
+    """No file in the observation can be processed by DRAGONS."""
+
+    detail = "No files in this observation are compatible with DRAGONS."
+
+
+class RunFolderExistsError(RunInitializationError):
+    """The run folder already exists on disk."""
+
+    detail = "A run folder with this Run ID already exists. Enter another Run ID."
+
+
+class RunFolderError(RunInitializationError):
+    """The run folder or its config file could not be written."""
+
+    detail = "The run folder could not be created."
+
+
+class CalibrationDatabaseError(RunInitializationError):
+    """The calibration database could not be set up or filled."""
+
+    detail = "The calibration database could not be set up."
+
+
+RUN_INITIALIZATION_ERRORS = (
+    NoCompatibleFilesError,
+    RunFolderExistsError,
+    RunFolderError,
+    CalibrationDatabaseError,
+)
 
 
 class DRAGONSRunsViewSet(
@@ -93,10 +132,23 @@ class DRAGONSRunsViewSet(
                 self._initialize(dragons_run, self.skipped_files)
             except Exception as e:
                 logger.exception("DRAGONS run initialization failed, cleaning up...")
-                self.perform_destroy(dragons_run)
+                if isinstance(e, RunFolderExistsError):
+                    # The existing folder is not this run's, so keep it.
+                    super().perform_destroy(dragons_run)
+                else:
+                    self.perform_destroy(dragons_run)
+                # The text comes from the class, never from the exception itself.
+                detail = next(
+                    (
+                        cls.detail
+                        for cls in RUN_INITIALIZATION_ERRORS
+                        if isinstance(e, cls)
+                    ),
+                    RUN_FAILED_DETAIL,
+                )
                 exc = APIException(
                     {
-                        "detail": "DRAGONS run initialization failed.",
+                        "detail": detail,
                         "skipped_files": self.skipped_files,
                     }
                 )
@@ -128,23 +180,40 @@ class DRAGONSRunsViewSet(
 
         Raises
         ------
-        RuntimeError
+        RunFolderExistsError
+            If the run folder already exists.
+        RunFolderError
+            If the run folder or its config file cannot be written.
+        CalibrationDatabaseError
+            If the calibration database cannot be set up or filled.
+        NoCompatibleFilesError
             If no files in the observation are compatible with DRAGONS.
 
         """
         # Create the output directory.
         output_dir = dragons_run.get_output_dir()
-        output_dir.mkdir(parents=True)
+        try:
+            output_dir.mkdir(parents=True)
+        except FileExistsError as e:
+            raise RunFolderExistsError(RunFolderExistsError.detail) from e
+        except OSError as e:
+            raise RunFolderError(RunFolderError.detail) from e
 
         cal_manager_db_file = dragons_run.get_cal_manager_db_file()
         config_file = dragons_run.get_config_file()
 
         # Write the DRAGONS config file.
-        with config_file.open("w") as f:
-            f.write(f'[calibs]\ndatabases = "{cal_manager_db_file}" get store')
+        try:
+            with config_file.open("w") as f:
+                f.write(f'[calibs]\ndatabases = "{cal_manager_db_file}" get store')
+        except OSError as e:
+            raise RunFolderError(RunFolderError.detail) from e
 
         # Create the calibration manager for DRAGONS.
-        cal_db = cal_service.LocalDB(cal_manager_db_file, force_init=True)
+        try:
+            cal_db = cal_service.LocalDB(cal_manager_db_file, force_init=True)
+        except Exception as e:
+            raise CalibrationDatabaseError(CalibrationDatabaseError.detail) from e
 
         # TODO: Make this more intelligent.
         # Link DataProducts for the run to enable/disable.
@@ -167,29 +236,27 @@ class DRAGONSRunsViewSet(
                 # TODO: Is there a better place for this?
                 descriptors = ad.descriptors
             except Exception as e:
-                logger.warning(
-                    "Skipping file %s, as it cannot be read as a Gemini file: %s",
-                    data_product.get_file_name(),
-                    e,
-                )
-                skipped_files.append(
-                    {
-                        "file": data_product.get_file_name(),
-                        "reason": SKIP_MISSING
-                        if isinstance(e, FileNotFoundError)
-                        else SKIP_UNREADABLE,
-                    }
-                )
+                self._skip_unreadable(data_product, e, skipped_files)
                 continue
 
             # Skip if file is prepared or processed, unless it's a BPM file.
             if "BPM" in tags:
                 logger.debug("Adding BPM to calibration database.")
-                cal_db.add_cal(data_product.data.path)
+                try:
+                    cal_db.add_cal(data_product.data.path)
+                except Exception as e:
+                    raise CalibrationDatabaseError(
+                        CalibrationDatabaseError.detail
+                    ) from e
                 continue
             if "PROCESSED" in tags and "CAL" in tags:
                 logger.debug("Adding procssed cal to calibration database.")
-                cal_db.add_cal(data_product.data.path)
+                try:
+                    cal_db.add_cal(data_product.data.path)
+                except Exception as e:
+                    raise CalibrationDatabaseError(
+                        CalibrationDatabaseError.detail
+                    ) from e
                 continue
 
             metadata = getattr(data_product, "metadata", None)
@@ -197,24 +264,27 @@ class DRAGONSRunsViewSet(
                 logger.debug("Skipping prepared or processed file.")
                 continue
 
-            # Hook to check if PINHOLE is in the tags to change the OBSTYPE.
-            if "PINHOLE" in tags:
-                logger.debug("PINHOLE found in tags, setting OBSTYPE to 'PINHOLE'")
-                observation_type = "PINHOLE"
-            # Hook to check if RONCHI is in the tags to change the OBSTYPE.
-            elif "RONCHI" in tags:
-                logger.debug("RONCHI found in tags, setting OBSTYPE to 'RONCHI'")
-                observation_type = "RONCHI"
-            # Otherwise, use the standard method.
-            else:
-                observation_type = ad.observation_type()
-            # Get the file type and the object name if applicable.
-            object_name = ad.object()
-            observation_class = ad.observation_class()
+            try:
+                # Hook to check if PINHOLE is in the tags to change the OBSTYPE.
+                if "PINHOLE" in tags:
+                    logger.debug("PINHOLE found in tags, setting OBSTYPE to 'PINHOLE'")
+                    observation_type = "PINHOLE"
+                # Hook to check if RONCHI is in the tags to change the OBSTYPE.
+                elif "RONCHI" in tags:
+                    logger.debug("RONCHI found in tags, setting OBSTYPE to 'RONCHI'")
+                    observation_type = "RONCHI"
+                # Otherwise, use the standard method.
+                else:
+                    observation_type = ad.observation_type()
+                # Get the file type and the object name if applicable.
+                object_name = ad.object()
+                observation_class = ad.observation_class()
+                instrument_name = instrument.lower()
+            except Exception as e:
+                self._skip_unreadable(data_product, e, skipped_files)
+                continue
             # if observation_type not in processed_base_recipe_observation_types:
-            recipes_and_primitives = get_recipes_and_primitives(
-                tags, instrument.lower()
-            )
+            recipes_and_primitives = get_recipes_and_primitives(tags, instrument_name)
 
             # Check if any recipes were found.
             if not recipes_and_primitives["recipes"]:
@@ -284,9 +354,36 @@ class DRAGONSRunsViewSet(
             processible_files += 1
 
         if processible_files == 0:
-            raise RuntimeError(
-                "No files in this observation are compatible with DRAGONS."
-            )
+            raise NoCompatibleFilesError(NoCompatibleFilesError.detail)
+
+    @staticmethod
+    def _skip_unreadable(
+        data_product: DataProduct, error: Exception, skipped_files: list
+    ) -> None:
+        """Log and record a data product that could not be read.
+
+        Parameters
+        ----------
+        data_product : `DataProduct`
+            The skipped data product.
+        error : `Exception`
+            The error raised while reading it.
+        skipped_files : `list`
+            Receives a ``{"file", "reason"}`` dict for the file.
+        """
+        logger.warning(
+            "Skipping file %s, as it cannot be read as a Gemini file: %s",
+            data_product.get_file_name(),
+            error,
+        )
+        skipped_files.append(
+            {
+                "file": data_product.get_file_name(),
+                "reason": SKIP_MISSING
+                if isinstance(error, FileNotFoundError)
+                else SKIP_UNREADABLE,
+            }
+        )
 
     def retrieve(self, request: HttpRequest, *args, **kwargs) -> Response:
         """Retrieve a DRAGONS run instance along with optional included data based on

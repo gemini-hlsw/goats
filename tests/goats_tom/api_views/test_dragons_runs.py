@@ -16,6 +16,12 @@ from tom_observations.tests.factories import ObservingRecordFactory
 from tom_targets.tests.factories import SiderealTargetFactory
 
 from goats_tom.api_views import DRAGONSRunsViewSet
+from goats_tom.api_views.dragons_runs import (
+    CalibrationDatabaseError,
+    NoCompatibleFilesError,
+    RunFolderError,
+    RunFolderExistsError,
+)
 from goats_tom.models import DRAGONSFile, DRAGONSRun
 from goats_tom.tests.factories import DataProductFactory, DRAGONSRunFactory, UserFactory
 
@@ -213,7 +219,8 @@ class TestDRAGONSRunViewSet(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
         self.assertEqual(
-            response.data, {"detail": "Initialization failed", "skipped_files": []}
+            response.data,
+            {"detail": "An unexpected error occurred.", "skipped_files": []},
         )
         self.assertEqual(DRAGONSRun.objects.count(), 0)
 
@@ -225,9 +232,7 @@ class TestDRAGONSRunViewSet(APITestCase):
 
         def fail(run, skipped_files):
             skipped_files.append(skipped)
-            raise RuntimeError(
-                "No files in this observation are compatible with DRAGONS."
-            )
+            raise NoCompatibleFilesError(NoCompatibleFilesError.detail)
 
         mock_initialize.side_effect = fail
         target = SiderealTargetFactory.create()
@@ -257,6 +262,66 @@ class TestDRAGONSRunViewSet(APITestCase):
         )
         self.assertEqual(DRAGONSRun.objects.count(), 0)
 
+    def _post_failing_run(self, mock_initialize, error):
+        """Post a run whose mocked initialization raises ``error``."""
+        mock_initialize.side_effect = error
+        target = SiderealTargetFactory.create()
+        observation_record = ObservingRecordFactory.create(target_id=target.id)
+        DataProductFactory.create(observation_record=observation_record)
+        data = {
+            "observation_record": observation_record.id,
+            "run_id": "test-run",
+            "config_filename": "test-config",
+            "output_directory": "output",
+            "cal_manager_filename": "test-cal-manager.db",
+            "log_filename": "test-log.log",
+        }
+        request = self.factory.post(reverse("dragonsruns-list"), data, format="json")
+        self.authenticate(request)
+        return self.list_view(request)
+
+    @patch.object(DRAGONSRun._meta.get_field("version"), "default", lambda: "0.0.0")
+    @patch("goats_tom.api_views.dragons_runs.DRAGONSRunsViewSet._initialize")
+    def test_perform_create_failure_detail_per_error(self, mock_initialize):
+        """Test each known error reports its own detail."""
+        for error_class in (
+            NoCompatibleFilesError,
+            RunFolderExistsError,
+            RunFolderError,
+            CalibrationDatabaseError,
+        ):
+            with self.subTest(error=error_class.__name__):
+                response = self._post_failing_run(
+                    mock_initialize, error_class(error_class.detail)
+                )
+
+                self.assertEqual(
+                    response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+                self.assertEqual(
+                    response.data,
+                    {"detail": error_class.detail, "skipped_files": []},
+                )
+                self.assertEqual(DRAGONSRun.objects.count(), 0)
+
+    @patch.object(DRAGONSRun._meta.get_field("version"), "default", lambda: "0.0.0")
+    @patch("goats_tom.api_views.dragons_runs.DRAGONSRunsViewSet._initialize")
+    def test_perform_create_failure_does_not_leak_exception_text(self, mock_initialize):
+        """Test an unexpected error never exposes its message or paths."""
+        response = self._post_failing_run(
+            mock_initialize,
+            PermissionError(
+                "[Errno 13] Permission denied: '/home/someone/GOATS/data/x.fits'"
+            ),
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(
+            response.data,
+            {"detail": "An unexpected error occurred.", "skipped_files": []},
+        )
+        self.assertNotIn("/home/someone", str(response.data))
+
     @patch("goats_tom.api_views.dragons_runs.DataProduct.objects.filter")
     def test_initialize_no_processible_files(self, mock_data_products):
         """Test initialization failure when no processible files are found."""
@@ -265,7 +330,7 @@ class TestDRAGONSRunViewSet(APITestCase):
 
         viewset = DRAGONSRunsViewSet()
 
-        with self.assertRaises(RuntimeError) as context:
+        with self.assertRaises(NoCompatibleFilesError) as context:
             viewset._initialize(dragons_run, [])
 
         self.assertEqual(
@@ -302,7 +367,7 @@ class TestDRAGONSRunViewSet(APITestCase):
                 with self.assertLogs(
                     "goats_tom.api_views.dragons_runs", level="WARNING"
                 ) as logs:
-                    with self.assertRaises(RuntimeError) as context:
+                    with self.assertRaises(NoCompatibleFilesError) as context:
                         viewset._initialize(dragons_run, skipped_files)
 
         self.assertEqual(
@@ -392,3 +457,147 @@ class TestDRAGONSRunViewSet(APITestCase):
                 }
             ],
         )
+
+    @patch.object(DRAGONSRun._meta.get_field("version"), "default", lambda: "0.0.0")
+    def test_create_with_existing_run_folder_keeps_the_folder(self):
+        """Test a Run ID clash fails without deleting the existing folder."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=Path(tmpdir)):
+                target = SiderealTargetFactory.create()
+                observation_record = ObservingRecordFactory.create(target_id=target.id)
+                DataProductFactory.create(observation_record=observation_record)
+                existing = DRAGONSRun(
+                    observation_record=observation_record, output_directory="test-run"
+                ).get_output_dir()
+                existing.mkdir(parents=True)
+                (existing / "previous.txt").write_text("keep me")
+                data = {
+                    "observation_record": observation_record.id,
+                    "run_id": "test-run",
+                    "config_filename": "test-config",
+                    "output_directory": "output",
+                    "cal_manager_filename": "test-cal-manager.db",
+                    "log_filename": "test-log.log",
+                }
+                request = self.factory.post(
+                    reverse("dragonsruns-list"), data, format="json"
+                )
+                self.authenticate(request)
+
+                response = self.list_view(request)
+
+                self.assertEqual(
+                    response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
+                self.assertEqual(
+                    response.data,
+                    {"detail": RunFolderExistsError.detail, "skipped_files": []},
+                )
+                self.assertEqual(DRAGONSRun.objects.count(), 0)
+                self.assertEqual((existing / "previous.txt").read_text(), "keep me")
+
+    def test_initialize_run_folder_exists(self):
+        """Test an existing run folder raises `RunFolderExistsError`."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=Path(tmpdir)):
+                dragons_run = DRAGONSRunFactory()
+                dragons_run.get_output_dir().mkdir(parents=True)
+
+                with self.assertRaises(RunFolderExistsError):
+                    DRAGONSRunsViewSet()._initialize(dragons_run, [])
+
+    def test_initialize_run_folder_not_writable(self):
+        """Test other folder errors raise `RunFolderError`."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=Path(tmpdir)):
+                dragons_run = DRAGONSRunFactory()
+
+                with patch.object(Path, "mkdir", side_effect=PermissionError("denied")):
+                    with self.assertRaises(RunFolderError):
+                        DRAGONSRunsViewSet()._initialize(dragons_run, [])
+
+    def test_initialize_calibration_database_failure(self):
+        """Test a calibration database failure raises `CalibrationDatabaseError`."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=Path(tmpdir)):
+                dragons_run = DRAGONSRunFactory()
+
+                with patch(
+                    "goats_tom.api_views.dragons_runs.cal_service.LocalDB",
+                    side_effect=RuntimeError("boom"),
+                ):
+                    with self.assertRaises(CalibrationDatabaseError):
+                        DRAGONSRunsViewSet()._initialize(dragons_run, [])
+
+    @patch("goats_tom.api_views.dragons_runs.get_recipes_and_primitives")
+    @patch("goats_tom.api_views.dragons_runs.astrodata.open")
+    def _run_with_bad_read(self, break_ad, mock_open, mock_recipes):
+        """Initialize a run where one file opens but fails on later reads."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=Path(tmpdir)):
+                target = SiderealTargetFactory.create()
+                observation_record = ObservingRecordFactory.create(target_id=target.id)
+                bad_product = DataProductFactory.create(
+                    observation_record=observation_record, target=target
+                )
+                good_product = DataProductFactory.create(
+                    observation_record=observation_record, target=target
+                )
+                dragons_run = DRAGONSRunFactory(observation_record=observation_record)
+
+                def make_ad():
+                    ad = MagicMock()
+                    ad.tags = {"GMOS", "SPECT"}
+                    ad.instrument.return_value = "GMOS-N"
+                    ad.observation_type.return_value = "OBJECT"
+                    ad.object.return_value = "target"
+                    ad.observation_class.return_value = "science"
+                    ad.descriptors = []
+                    return ad
+
+                bad_ad = make_ad()
+                break_ad(bad_ad)
+                mock_open.side_effect = lambda path: (
+                    bad_ad if path == bad_product.data.path else make_ad()
+                )
+                mock_recipes.return_value = {
+                    "recipes": {
+                        "reduce": {
+                            "recipes_module": "recipes_SPECT",
+                            "function_definition": "def reduce(p):\n    pass",
+                            "is_default": True,
+                        }
+                    }
+                }
+
+                skipped_files = []
+                DRAGONSRunsViewSet()._initialize(dragons_run, skipped_files)
+
+        files = DRAGONSFile.objects.filter(dragons_run=dragons_run)
+        self.assertEqual(files.count(), 1)
+        self.assertEqual(files.get().data_product, good_product)
+        self.assertEqual(
+            skipped_files,
+            [
+                {
+                    "file": bad_product.get_file_name(),
+                    "reason": "cannot be read as Gemini data",
+                }
+            ],
+        )
+
+    def test_initialize_skips_file_whose_descriptor_read_fails(self):
+        """Test a file whose observation type read fails is skipped."""
+
+        def break_ad(ad):
+            ad.observation_type.side_effect = KeyError("OBSTYPE")
+
+        self._run_with_bad_read(break_ad)
+
+    def test_initialize_skips_file_without_instrument(self):
+        """Test a file with no instrument is skipped."""
+
+        def break_ad(ad):
+            ad.instrument.return_value = None
+
+        self._run_with_bad_read(break_ad)
