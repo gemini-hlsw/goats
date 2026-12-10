@@ -1,8 +1,14 @@
 """Test module for a DRAGONS run."""
 
+import tempfile
 from datetime import datetime, timezone
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
+import numpy as np
+from astrodata import AstroDataError
+from astropy.io import fits
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIRequestFactory, APITestCase, force_authenticate
@@ -10,7 +16,7 @@ from tom_observations.tests.factories import ObservingRecordFactory
 from tom_targets.tests.factories import SiderealTargetFactory
 
 from goats_tom.api_views import DRAGONSRunsViewSet
-from goats_tom.models import DRAGONSRun
+from goats_tom.models import DRAGONSFile, DRAGONSRun
 from goats_tom.tests.factories import DataProductFactory, DRAGONSRunFactory, UserFactory
 
 
@@ -194,3 +200,95 @@ class TestDRAGONSRunViewSet(APITestCase):
             str(context.exception),
             "No files in this observation are compatible with DRAGONS.",
         )
+
+    def test_initialize_skips_unreadable_files(self):
+        """Test unreadable files are skipped with a warning, not a crash."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=Path(tmpdir)):
+                target = SiderealTargetFactory.create()
+                observation_record = ObservingRecordFactory.create(target_id=target.id)
+                text_product = DataProductFactory.create(
+                    observation_record=observation_record, target=target
+                )
+                missing_product = DataProductFactory.create(
+                    observation_record=observation_record, target=target
+                )
+                missing_product.data.name = "missing/not_here.fits"
+                missing_product.save()
+                fits_product = DataProductFactory.create(
+                    observation_record=observation_record, target=target
+                )
+                fits_path = Path(tmpdir) / "plain.fits"
+                fits.PrimaryHDU(np.zeros((2, 2))).writeto(fits_path)
+                fits_product.data.name = "plain.fits"
+                fits_product.save()
+                dragons_run = DRAGONSRunFactory(observation_record=observation_record)
+
+                viewset = DRAGONSRunsViewSet()
+
+                with self.assertLogs(
+                    "goats_tom.api_views.dragons_runs", level="WARNING"
+                ) as logs:
+                    with self.assertRaises(RuntimeError) as context:
+                        viewset._initialize(dragons_run)
+
+        self.assertEqual(
+            str(context.exception),
+            "No files in this observation are compatible with DRAGONS.",
+        )
+        for product in (text_product, missing_product, fits_product):
+            self.assertTrue(
+                any(
+                    "Skipping file" in line and product.get_file_name() in line
+                    for line in logs.output
+                ),
+                product.get_file_name(),
+            )
+
+    @patch("goats_tom.api_views.dragons_runs.get_recipes_and_primitives")
+    @patch("goats_tom.api_views.dragons_runs.astrodata.open")
+    def test_initialize_skips_unreadable_file_and_processes_readable(
+        self, mock_open, mock_recipes
+    ):
+        """Test one unreadable file does not prevent processing the readable one."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=Path(tmpdir)):
+                target = SiderealTargetFactory.create()
+                observation_record = ObservingRecordFactory.create(target_id=target.id)
+                bad_product = DataProductFactory.create(
+                    observation_record=observation_record, target=target
+                )
+                good_product = DataProductFactory.create(
+                    observation_record=observation_record, target=target
+                )
+                dragons_run = DRAGONSRunFactory(observation_record=observation_record)
+
+                good_ad = MagicMock()
+                good_ad.tags = {"GMOS", "SPECT"}
+                good_ad.instrument.return_value = "GMOS-N"
+                good_ad.observation_type.return_value = "OBJECT"
+                good_ad.object.return_value = "target"
+                good_ad.observation_class.return_value = "science"
+                good_ad.descriptors = []
+
+                def open_side_effect(path):
+                    if path == bad_product.data.path:
+                        raise AstroDataError("No access, or not supported format")
+                    return good_ad
+
+                mock_open.side_effect = open_side_effect
+                mock_recipes.return_value = {
+                    "recipes": {
+                        "reduce": {
+                            "recipes_module": "recipes_SPECT",
+                            "function_definition": "def reduce(p):\n    pass",
+                            "is_default": True,
+                        }
+                    }
+                }
+
+                DRAGONSRunsViewSet()._initialize(dragons_run)
+
+        files = DRAGONSFile.objects.filter(dragons_run=dragons_run)
+        self.assertEqual(files.count(), 1)
+        self.assertEqual(files.get().data_product, good_product)

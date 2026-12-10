@@ -141,12 +141,20 @@ class DRAGONSRunsViewSet(
             logger.debug("Processing data product: %s", data_product.get_file_name())
             recipes_module_for_file = None
             # Get the tags and instrument.
-            ad = astrodata.open(data_product.data.path)
-            tags = set(ad.tags)
-            # TODO: Should we store lowercase for instrument and observation_type?
-            instrument = ad.instrument(generic=True)
-            # TODO: Is there a better place for this?
-            descriptors = ad.descriptors
+            try:
+                ad = astrodata.open(data_product.data.path)
+                tags = set(ad.tags)
+                # TODO: Should we store lowercase for instrument and observation_type?
+                instrument = ad.instrument(generic=True)
+                # TODO: Is there a better place for this?
+                descriptors = ad.descriptors
+            except Exception as e:
+                logger.warning(
+                    "Skipping file %s, as it cannot be read as a Gemini file: %s",
+                    data_product.get_file_name(),
+                    e,
+                )
+                continue
 
             # Skip if file is prepared or processed, unless it's a BPM file.
             if "BPM" in tags:
