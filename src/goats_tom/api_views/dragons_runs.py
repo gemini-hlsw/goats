@@ -95,7 +95,10 @@ class DRAGONSRunsViewSet(
                 logger.exception("DRAGONS run initialization failed, cleaning up...")
                 self.perform_destroy(dragons_run)
                 exc = APIException(
-                    {"detail": str(e), "skipped_files": self.skipped_files}
+                    {
+                        "detail": "DRAGONS run initialization failed.",
+                        "skipped_files": self.skipped_files,
+                    }
                 )
                 exc.status_code = 500
                 raise exc from e
