@@ -278,9 +278,8 @@ class ProgramObservationsPanel {
     this.#tomSelects.set(select, tomSelect);
   }
   /**
-   * Mirror a native <select> into its Tom Select widget, which keeps its own
-   * copy of the options, the selection and the disabled state. Called whenever
-   * the native select changes.
+   * Rebuild a Tom Select from its native <select>, options included. Use when
+   * the options changed; for selection or disabled changes use #syncState.
    * @param {!HTMLSelectElement} select - The native select.
    * @private
    */
@@ -290,6 +289,18 @@ class ProgramObservationsPanel {
     tomSelect.clear(true);
     tomSelect.clearOptions();
     tomSelect.sync();
+    this.#syncState(select);
+  }
+
+  /**
+   * Mirror only the selection and disabled state of a native <select> into
+   * its Tom Select. Never re-reads the options, so their order is kept.
+   * @param {!HTMLSelectElement} select - The native select.
+   * @private
+   */
+  #syncState(select) {
+    const tomSelect = this.#tomSelects.get(select);
+    tomSelect.setValue(select.value, true);
     if (select.disabled) {
       tomSelect.disable();
     } else {
@@ -302,7 +313,7 @@ class ProgramObservationsPanel {
    */
   toggleProgramsLoading(isLoading) {
     this.#programSelect.disabled = isLoading;
-    this.#syncSelect(this.#programSelect);
+    this.#syncState(this.#programSelect);
     this.#programSpinner.hidden = !isLoading;
     this.#logDebug(`Program loading: ${isLoading}`);
   }
@@ -312,7 +323,7 @@ class ProgramObservationsPanel {
    */
   toggleNormalLoading(isLoading) {
     this.#normalSelect.disabled = isLoading;
-    this.#syncSelect(this.#normalSelect);
+    this.#syncState(this.#normalSelect);
     this.#normalSpinner.hidden = !isLoading;
     this.#logDebug(`Normal loading: ${isLoading}`);
   }
@@ -322,7 +333,7 @@ class ProgramObservationsPanel {
    */
   toggleTooLoading(isLoading) {
     this.#tooSelect.disabled = isLoading;
-    this.#syncSelect(this.#tooSelect);
+    this.#syncState(this.#tooSelect);
     this.#tooSpinner.hidden = !isLoading;
     this.#logDebug(`ToO loading: ${isLoading}`);
   }
@@ -341,7 +352,7 @@ class ProgramObservationsPanel {
    */
   toggleNormalSelect(disabled) {
     this.#normalSelect.disabled = disabled;
-    this.#syncSelect(this.#normalSelect);
+    this.#syncState(this.#normalSelect);
     this.#logDebug(`Normal select disabled: ${disabled}`);
   }
   /**
@@ -350,7 +361,7 @@ class ProgramObservationsPanel {
    */
   toggleTooSelect(disabled) {
     this.#tooSelect.disabled = disabled;
-    this.#syncSelect(this.#tooSelect);
+    this.#syncState(this.#tooSelect);
     this.#logDebug(`ToO select disabled: ${disabled}`);
   }
   /**
@@ -441,7 +452,7 @@ class ProgramObservationsPanel {
       this.toggleTooButtons(true);
       // Reset tooSelect back to placeholder without clearing options.
       this.#tooSelect.selectedIndex = 0;
-      this.#syncSelect(this.#tooSelect);
+      this.#syncState(this.#tooSelect);
       handler(e.target.value);
     });
   }
@@ -458,7 +469,7 @@ class ProgramObservationsPanel {
       this.toggleNormalButtons(true);
       // Reset normalSelect back to placeholder without clearing options.
       this.#normalSelect.selectedIndex = 0;
-      this.#syncSelect(this.#normalSelect);
+      this.#syncState(this.#normalSelect);
       handler(e.target.value);
     });
   }
