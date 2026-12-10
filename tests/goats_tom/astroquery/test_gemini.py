@@ -1,6 +1,8 @@
+import os
 import socket
 import threading
 import time
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -61,3 +63,41 @@ def test_get_files_does_not_hang_on_stalled_download(tmp_path, stalling_server):
             GOA.get_files(tmp_path, progid="GN-2024A-Q-1")
 
     assert time.monotonic() - start < 5
+
+
+def _unbundle_dir(tmp_path):
+    unbundle_dir = tmp_path / "unbundle"
+    unbundle_dir.mkdir()
+    return unbundle_dir
+
+
+def test_run_dragons_unbundle_runs_in_unbundle_dir_and_restores_cwd(tmp_path):
+    unbundle_dir = _unbundle_dir(tmp_path)
+    cwd = os.getcwd()
+    seen = []
+
+    def runr():
+        seen.append(os.getcwd())
+        Path("unbundled.fits").touch()
+
+    with mock.patch("goats_tom.astroquery.gemini.Reduce") as reduce_cls:
+        reduce_cls.return_value.files = []
+        reduce_cls.return_value.runr.side_effect = runr
+        new_files = GOA._run_dragons_unbundle([], unbundle_dir, tmp_path / "rc")
+
+    assert seen == [str(unbundle_dir)]
+    assert new_files == [Path("unbundle/unbundled.fits")]
+    assert os.getcwd() == cwd
+
+
+def test_run_dragons_unbundle_restores_cwd_when_dragons_fails(tmp_path):
+    unbundle_dir = _unbundle_dir(tmp_path)
+    cwd = os.getcwd()
+
+    with mock.patch("goats_tom.astroquery.gemini.Reduce") as reduce_cls:
+        reduce_cls.return_value.files = []
+        reduce_cls.return_value.runr.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            GOA._run_dragons_unbundle([], unbundle_dir, tmp_path / "rc")
+
+    assert os.getcwd() == cwd

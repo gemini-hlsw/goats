@@ -95,7 +95,7 @@ def _run_dragons_reduce(reduce_id: int, file_ids: list[int]) -> None:
     file_ids : list[int]
         A list of file IDs to limit to. If empty, use all files.
     """
-    original_cwd = os.getcwd()
+    original_cwd: str | None = None
     added_handlers: list[logging.Handler] = []
     try:
         logger = logging.getLogger(__name__)
@@ -138,6 +138,7 @@ def _run_dragons_reduce(reduce_id: int, file_ids: list[int]) -> None:
         dragons_handler.setLevel(21)
 
         # Change the working directory to save outputs.
+        original_cwd = os.getcwd()
         os.chdir(run.get_output_dir())
 
         # Filter the files based on the associated DRAGONS run and file ids.
@@ -281,7 +282,8 @@ def _run_dragons_reduce(reduce_id: int, file_ids: list[int]) -> None:
         for handler in added_handlers:
             root_logger.removeHandler(handler)
             handler.close()
-        os.chdir(original_cwd)
+        if original_cwd is not None:
+            os.chdir(original_cwd)
         # Cleanup dynamically created module.
         if module_name in sys.modules:
             del sys.modules[module_name]

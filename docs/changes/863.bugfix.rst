@@ -1,0 +1,1 @@
+Fixed DRAGONS reductions failing silently after a GHOST download

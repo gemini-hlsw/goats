@@ -15,6 +15,7 @@ import shutil
 import tarfile
 import tempfile
 import time
+from contextlib import chdir
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -964,14 +965,13 @@ class ObservationsClass(QueryWithLogin):
         list[Path]
             List of Paths to the newly unbundled GHOST FITS files.
         """
-        # Change directory to where DRAGONS needs to write unbundled data.
-        os.chdir(unbundle_dir)
-        logger.debug("Changed working directory to: %s", unbundle_dir)
-
-        r = Reduce()
-        r.files.extend([str(f) for f in bundled_files])
-        r.config_file = str(dragons_rc)
-        r.runr()
+        # DRAGONS writes unbundled data to the working directory.
+        with chdir(unbundle_dir):
+            logger.debug("Changed working directory to: %s", unbundle_dir)
+            r = Reduce()
+            r.files.extend([str(f) for f in bundled_files])
+            r.config_file = str(dragons_rc)
+            r.runr()
 
         # Get the list of new files created by DRAGONS.
         new_files = [
