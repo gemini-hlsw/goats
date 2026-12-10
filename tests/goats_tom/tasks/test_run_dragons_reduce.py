@@ -127,3 +127,24 @@ def test_concurrent_reductions_take_turns(tmp_path, patched):
     (start_a, end_a), (start_b, end_b) = sorted(spans.values())
     assert end_a <= start_b
     assert sorted(len(h.messages) for h in CapturingHandler.instances) == [1, 1]
+
+
+def test_deleted_worker_cwd_ends_in_error_and_notifies(tmp_path, patched):
+    reduces, _ = patched
+    reduces[1] = make_reduce(tmp_path)
+    real_cwd = os.getcwd()
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    try:
+        os.chdir(gone)
+        gone.rmdir()
+
+        with pytest.raises(FileNotFoundError):
+            task.run_dragons_reduce.fn(1, [])
+    finally:
+        os.chdir(real_cwd)
+
+    reduces[1].mark_error.assert_called_once()
+    assert (
+        task.NotificationInstance.create_and_send.call_args.kwargs["color"] == "danger"
+    )
