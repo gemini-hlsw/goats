@@ -1,0 +1,1 @@
+Made the running downloads endpoint private
