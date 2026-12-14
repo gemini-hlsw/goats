@@ -4,9 +4,11 @@ __all__ = ["DownloadState"]
 
 import logging
 import uuid
+from datetime import datetime
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.utils import timezone
 
 from goats_tom.context.user_context import get_current_user_id
 from goats_tom.models import Download
@@ -35,6 +37,30 @@ class DownloadState:
         self.done: bool = False
         self.error: bool = False
         self.download: Download | None = None
+
+    @classmethod
+    def fail_interrupted(cls, started_before: datetime) -> int:
+        """Fail the unfinished downloads that started before ``started_before``.
+
+        Parameters
+        ----------
+        started_before : `datetime`
+            Downloads that started earlier cannot be alive any more.
+
+        Returns
+        -------
+        `int`
+            How many downloads were failed.
+        """
+        interrupted = Download.objects.filter(done=False, start_time__lt=started_before)
+        return interrupted.update(
+            done=True,
+            error=True,
+            status="Failed",
+            step="Failed.",
+            end_time=timezone.now(),
+            message="GOATS stopped before the download finished.",
+        )
 
     def start(self, observation_id: str, user_id: int | None) -> Download:
         """Create the `Download` row of this task and announce it.

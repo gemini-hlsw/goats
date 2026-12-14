@@ -1,3 +1,4 @@
+from .downloads import DownloadsMiddleware
 from .dragons import DRAGONSMiddleware
 from .password_change import PasswordChangeRequiredMiddleware
 from .permission_denied import PermissionDeniedMiddleware
@@ -6,6 +7,7 @@ from .tns import TNSCredentialsMiddleware
 from .user_scope import UserContextMiddleware
 
 __all__ = [
+    "DownloadsMiddleware",
     "DRAGONSMiddleware",
     "PasswordChangeRequiredMiddleware",
     "PermissionDeniedMiddleware",
