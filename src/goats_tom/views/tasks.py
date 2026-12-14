@@ -1,4 +1,5 @@
 __all__ = ["ongoing_tasks"]
+from django.contrib.auth.decorators import login_required
 from django.http import (
     HttpRequest,
     JsonResponse,
@@ -7,10 +8,9 @@ from django.http import (
 from goats_tom.models import Download
 
 
+@login_required
 def ongoing_tasks(request: HttpRequest) -> JsonResponse:
-    """Provide a JSON response with a list of ongoing downloads.
-
-    Fetches all ongoing `Download` instances that are not marked as done.
+    """Provide a JSON response with the signed-in user's ongoing downloads.
 
     Parameters
     ----------
@@ -20,13 +20,12 @@ def ongoing_tasks(request: HttpRequest) -> JsonResponse:
     Returns
     -------
     `JsonResponse`
-        A JSON response containing the ongoing tasks.
+        A list of the user's downloads not marked as done.
 
     """
-    # First, evaluate the QuerySet and get the current tasks data
     tasks = list(
-        Download.objects.filter(done=False).values("unique_id", "observation_id"),
+        Download.objects.filter(done=False, user=request.user).values(
+            "unique_id", "observation_id"
+        ),
     )
-
-    # Return the evaluated tasks list
     return JsonResponse(tasks, safe=False)

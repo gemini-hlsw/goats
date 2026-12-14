@@ -1,55 +1,55 @@
-import json
-from unittest.mock import MagicMock, patch
+"""Tests for `goats_tom.views.tasks`."""
 
 import pytest
-from django.http import HttpRequest
+from django.urls import reverse
 
-from goats_tom.models import Download
-from goats_tom.tests.factories import (
-    DownloadFactory,
-)
-from goats_tom.views import (
-    ongoing_tasks,
-)
+from goats_tom.tests.factories import DownloadFactory, UserFactory
 
 
-@pytest.fixture()
-def mock_request():
-    return HttpRequest()
+@pytest.fixture
+def user():
+    return UserFactory()
 
-class TestOngoingTasks:
-    """Class to test the ongoing_tasks view."""
 
-    @staticmethod
-    def mock_queryset(*args, **kwargs):
-        """Helper function to mock QuerySet behavior.
+@pytest.fixture
+def logged_client(client, user):
+    client.force_login(user)
+    return client
 
-        Returns a MagicMock object that simulates Django's QuerySet.
-        """
-        mock = MagicMock(spec=Download.objects.none())
-        mock.filter.return_value = mock
-        mock.values.return_value = list(args) if args else []
-        return mock
 
-    @patch("goats_tom.views.tasks.Download")
-    def test_ongoing_tasks_no_tasks(self, mock_task_progress, mock_request):
-        """Test the ongoing_tasks view with no ongoing tasks."""
-        mock_task_progress.objects.filter.return_value = self.mock_queryset()
+def get_tasks(client):
+    response = client.get(reverse("ongoing_tasks"))
+    assert response.status_code == 200
+    return response.json()
 
-        response = ongoing_tasks(mock_request)
-        assert response.status_code == 200
-        assert json.loads(response.content) == []
 
-    @pytest.mark.django_db()
-    @patch("goats_tom.views.tasks.Download")
-    def test_ongoing_tasks_with_tasks(self, mock_task_progress, mock_request):
-        """Test the ongoing_tasks view with some ongoing tasks."""
-        test_tasks = [
-            {"unique_id": task.unique_id, "status": task.status}
-            for task in DownloadFactory.create_batch(2, status="running", done=False)
-        ]
-        mock_task_progress.objects.filter.return_value = self.mock_queryset(*test_tasks)
+@pytest.mark.django_db
+def test_anonymous_is_redirected_to_login(client):
+    response = client.get(reverse("ongoing_tasks"))
 
-        response = ongoing_tasks(mock_request)
-        assert response.status_code == 200
-        assert json.loads(response.content) == test_tasks
+    assert response.status_code == 302
+    assert "login" in response.url
+
+
+@pytest.mark.django_db
+def test_returns_only_own_unfinished_downloads(logged_client, user):
+    mine = DownloadFactory(user=user)
+    DownloadFactory()
+
+    assert [t["unique_id"] for t in get_tasks(logged_client)] == [mine.unique_id]
+
+
+@pytest.mark.django_db
+def test_finished_downloads_are_excluded(logged_client, user):
+    DownloadFactory(user=user, done=True, status="Completed")
+
+    assert get_tasks(logged_client) == []
+
+
+@pytest.mark.django_db
+def test_item_has_unique_id_and_observation_id(logged_client, user):
+    download = DownloadFactory(user=user, observation_id="GN-2024A-Q-5")
+
+    assert get_tasks(logged_client) == [
+        {"unique_id": download.unique_id, "observation_id": "GN-2024A-Q-5"}
+    ]

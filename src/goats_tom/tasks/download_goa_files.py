@@ -121,6 +121,7 @@ def _download_goa_files(
             observation_id=observation_id,
             status="Running",
             unique_id=download_state.unique_id,
+            user_id=user,
         )
         logger.debug("Created new Download record: %s", download.pk)
 
