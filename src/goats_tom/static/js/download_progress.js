@@ -22,14 +22,17 @@ const updateDownloadsEmpty = () => {
   empty.classList.toggle("d-none", container.childElementCount > 0);
 };
 
-/** Downloads still running, as seen through the WebSocket. */
+/** Raw ids of the downloads still running, from the WebSocket and the server. */
 const activeDownloadIds = new Set();
 
+/** Raw ids of the downloads this page saw finish, so an old snapshot cannot revive them. */
+const finishedDownloadIds = new Set();
+
 /**
- * Updates or creates a new download progress item in the DOM.
- * If the item does not exist, it creates a new element with progress information.
- * If the item exists, it updates the existing element's details.
- * Newly created items are prepended to the container and removed after some seconds.
+ * Updates or creates a download progress item in the DOM.
+ * A missing item is created first; then the same update applies to every item, so one
+ * that arrives already finished is coloured and removed after some seconds.
+ * Newly created items are prepended to the container.
  *
  * @param {Object} downloadProgress - The download progress information.
  */
@@ -37,13 +40,16 @@ const sanitizeDomId = (value) => String(value || "").replace(/[^A-Za-z0-9\-_:.]/
 
 const updateDownloadProgress = (downloadProgress) => {
   const container = document.getElementById("downloadTasksBanner");
+  const rawUniqueId = String(downloadProgress.unique_id);
   const safeUniqueId = sanitizeDomId(downloadProgress.unique_id);
   let downloadItem = document.getElementById(safeUniqueId);
+  const finished = downloadProgress.done || downloadProgress.error;
 
-  if (downloadProgress.done || downloadProgress.error) {
-    activeDownloadIds.delete(safeUniqueId);
+  if (finished) {
+    activeDownloadIds.delete(rawUniqueId);
+    finishedDownloadIds.add(rawUniqueId);
   } else {
-    activeDownloadIds.add(safeUniqueId);
+    activeDownloadIds.add(rawUniqueId);
   }
   updateNavbarDownloadLink(activeDownloadIds.size);
 
@@ -86,11 +92,9 @@ const updateDownloadProgress = (downloadProgress) => {
 
     const downloadedBytesSmall = document.createElement("span");
     downloadedBytesSmall.id = `${safeUniqueId}-downloadedBytes`;
-    downloadedBytesSmall.textContent = downloadProgress.downloaded_bytes || "";
 
     const statusSmall = document.createElement("span");
     statusSmall.id = `${safeUniqueId}-status`;
-    statusSmall.textContent = downloadProgress.status || "";
 
     meta.appendChild(downloadedBytesSmall);
     meta.appendChild(statusSmall);
@@ -104,72 +108,62 @@ const updateDownloadProgress = (downloadProgress) => {
 
     container.prepend(downloadItem);
     updateDownloadsEmpty();
-  } else {
-    // If the item exists, update its details.
-    const downloadedBytesSmall = document.getElementById(
-      `${safeUniqueId}-downloadedBytes`
+  }
+
+  if (downloadProgress.downloaded_bytes != null) {
+    document.getElementById(`${safeUniqueId}-downloadedBytes`).textContent =
+      downloadProgress.downloaded_bytes;
+  }
+  if (downloadProgress.status != null) {
+    document.getElementById(`${safeUniqueId}-status`).textContent = downloadProgress.status;
+  }
+
+  // Colour the progress bar once finished.
+  if (finished) {
+    const progressBarDiv = document.getElementById(`${safeUniqueId}-progressBar`);
+    progressBarDiv.classList.replace(
+      "text-bg-primary",
+      downloadProgress.error ? "text-bg-danger" : "text-bg-secondary"
     );
-    downloadedBytesSmall.textContent = downloadProgress.downloaded_bytes || "";
-    const statusSmall = document.getElementById(`${safeUniqueId}-status`);
-    if (downloadProgress.status !== null) {
-      statusSmall.textContent = downloadProgress.status;
-    }
+    progressBarDiv.classList.remove("placeholder-wave");
 
-    // Update the progress bar if done.
-    if (downloadProgress.error) {
-      const progressBarDiv = document.getElementById(
-        `${safeUniqueId}-progressBar`
-      );
-      progressBarDiv.classList.replace("text-bg-primary", "text-bg-danger");
-      progressBarDiv.classList.remove("placeholder-wave");
-
-      // Remove after 5 seconds.
-      setTimeout(() => {
-        downloadItem.remove();
-        updateDownloadsEmpty();
-      }, 5000);
-    } else if (downloadProgress.done) {
-      const progressBarDiv = document.getElementById(
-        `${safeUniqueId}-progressBar`
-      );
-      progressBarDiv.classList.replace("text-bg-primary", "text-bg-secondary");
-      progressBarDiv.classList.remove("placeholder-wave");
-
-      // Remove after 5 seconds.
-      setTimeout(() => {
-        downloadItem.remove();
-        updateDownloadsEmpty();
-      }, 5000);
-    }
+    // Remove after 5 seconds.
+    setTimeout(() => {
+      downloadItem.remove();
+      updateDownloadsEmpty();
+    }, 5000);
   }
 };
 
 /**
- * Asynchronously fetches ongoing tasks from the server.
- *
- * This function makes an HTTP GET request to the "/api/ongoing-tasks/" endpoint
- * to retrieve a list of ongoing tasks. If the request is successful, it updates
- * the tasks banner with the fetched data.
+ * Loads the state of the user's downloads from the server, which saves every update
+ * before sending it. Called whenever the WebSocket (re)connects, so the panel is
+ * complete after a page load or a dropped connection, and shows how the downloads
+ * shown as running ended while the page was not listening.
  */
 const fetchOngoingTasks = async () => {
-  try {
-    // Fetch ongoing tasks data from the server
-    const response = await fetch("/api/ongoing-tasks/");
+  if (!document.getElementById("downloadTasksBanner")) return;
 
-    // Check if the HTTP request was successful
-    if (!response.ok) {
-      // If not successful, throw an error with the status code
+  try {
+    const params = new URLSearchParams();
+    activeDownloadIds.forEach((id) => params.append("unique_id", id));
+    const response = await fetch(`/api/ongoing-tasks/?${params}`);
+
+    // An expired session is redirected to the login page, not refused.
+    if (!response.ok || response.redirected) {
       throw new Error(`HTTP error! status: ${response.status}`);
     }
 
-    // Parse the JSON response to get tasks data
     const tasks = await response.json();
-    updateDownloadTasksBanner(tasks);
+    tasks.forEach((task) => {
+      // Already seen finishing; the snapshot may be older than that.
+      if (finishedDownloadIds.has(String(task.unique_id))) return;
+      const shown = document.getElementById(sanitizeDomId(task.unique_id));
+      // The WebSocket keeps shown rows up to date.
+      if (shown && !task.done && !task.error) return;
+      updateDownloadProgress(task);
+    });
   } catch (error) {
-    // Log any errors to the console
     console.error("Error:", error);
   }
 };
-
-// Start the polling when the page loads
-// document.addEventListener("DOMContentLoaded", fetchOngoingTasks);
