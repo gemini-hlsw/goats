@@ -26,6 +26,7 @@ from goats_cli.commands.common import (
 )
 from goats_cli.config import config
 from goats_cli.process import ProcessManager, ProcessName, StartResult
+from goats_common.workers import WORKERS_STARTED_AT_ENV
 
 cli = typer.Typer()
 
@@ -146,6 +147,8 @@ def start_background_workers(manage_file: Path, workers: int) -> subprocess.Pope
             "1000",
         ],
         start_new_session=True,
+        # The workers fail the downloads that started before this moment.
+        env={**os.environ, WORKERS_STARTED_AT_ENV: str(time.time())},
     )
 
 

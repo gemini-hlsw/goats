@@ -1,12 +1,14 @@
 """Tests `DownloadState.`"""
 
+import datetime
 from unittest.mock import patch
 
 import pytest
+from django.utils import timezone
 
 from goats_tom.models import Download
 from goats_tom.realtime import DownloadState
-from goats_tom.tests.factories import UserFactory
+from goats_tom.tests.factories import DownloadFactory, UserFactory
 
 
 def test_format_bytes():
@@ -234,3 +236,34 @@ def test_a_full_save_after_an_update_keeps_the_step_and_size(send):
 
     row = Download.objects.get(pk=download.pk)
     assert (row.step, row.downloaded_bytes) == ("Unbundling GHOST data...", 2048)
+
+
+@pytest.mark.django_db
+def test_fail_interrupted_fails_only_old_unfinished_downloads():
+    cutoff = timezone.now()
+    old = DownloadFactory(step="Unbundling GHOST data...")
+    finished = DownloadFactory(done=True, status="Completed", step="Done.")
+    newer = DownloadFactory()
+    Download.objects.filter(pk__in=[old.pk, finished.pk]).update(
+        start_time=cutoff - datetime.timedelta(hours=1)
+    )
+    Download.objects.filter(pk=newer.pk).update(
+        start_time=cutoff + datetime.timedelta(hours=1)
+    )
+
+    failed = DownloadState.fail_interrupted(cutoff)
+
+    assert failed == 1
+    old.refresh_from_db()
+    assert (old.done, old.error, old.status, old.step) == (
+        True,
+        True,
+        "Failed",
+        "Failed.",
+    )
+    assert old.message == "GOATS stopped before the download finished."
+    assert old.end_time is not None
+    finished.refresh_from_db()
+    assert (finished.error, finished.status) == (False, "Completed")
+    newer.refresh_from_db()
+    assert (newer.done, newer.error, newer.status) == (False, False, "running")

@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from goats_cli.commands.run import (
 )
 from goats_cli.config import config
 from goats_cli.process import ProcessManager, ProcessName, StartResult
+from goats_common.workers import WORKERS_STARTED_AT_ENV
 
 
 @pytest.fixture()
@@ -179,6 +181,19 @@ def test_start_background_workers_invokes_popen(mocker):
     assert "--path" in cmd and str(manage_file.parent) in cmd
     assert "--worker-shutdown-timeout" in cmd
     assert kwargs.get("start_new_session") is True
+
+
+def test_start_background_workers_passes_the_launch_time(mocker):
+    """The workers get the launch time, on top of the current environment."""
+    mock_popen = mocker.patch("goats_cli.commands.run.subprocess.Popen")
+    mocker.patch.dict("os.environ", {"SOME_VARIABLE": "kept"})
+    before = time.time()
+
+    start_background_workers(Path("/fake/manage.py"), workers=4)
+
+    env = mock_popen.call_args.kwargs["env"]
+    assert before <= float(env[WORKERS_STARTED_AT_ENV]) <= time.time()
+    assert env["SOME_VARIABLE"] == "kept"
 
 
 def test_start_task_scheduler_invokes_popen(mocker):
