@@ -1,0 +1,1 @@
+Saved download progress and finished downloads in a single place
