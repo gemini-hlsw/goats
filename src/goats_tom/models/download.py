@@ -15,6 +15,8 @@ class Download(models.Model):
     start_time = models.DateTimeField(auto_now_add=True)
     end_time = models.DateTimeField(null=True, blank=True)
     message = models.TextField(null=True, blank=True)
+    step = models.CharField(max_length=100, blank=True, default="")
+    downloaded_bytes = models.BigIntegerField(null=True, blank=True)
     user = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True)
     num_files_downloaded = models.IntegerField(blank=True, null=True)
     num_files_omitted = models.IntegerField(blank=True, null=True)

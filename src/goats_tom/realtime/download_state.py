@@ -9,6 +9,7 @@ from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 
 from goats_tom.context.user_context import get_current_user_id
+from goats_tom.models import Download
 
 from .groups import UPDATES_PREFIX, user_group
 
@@ -19,7 +20,8 @@ class DownloadState:
     """Class responsible for managing the state of the download task.
 
     Updates reach only the user whose download they describe, resolved from the
-    task context.
+    task context. Once started, the state is saved in a `Download` row before each
+    update is sent, so the page can load it again from the server.
     """
 
     func_type = "download.message"
@@ -32,6 +34,50 @@ class DownloadState:
         self.message: str = ""
         self.done: bool = False
         self.error: bool = False
+        self.download: Download | None = None
+
+    def start(self, observation_id: str, user_id: int | None) -> Download:
+        """Create the `Download` row of this task and announce it.
+
+        Parameters
+        ----------
+        observation_id : `str`
+            The observation the files belong to, also the label.
+        user_id : `int | None`
+            The user the download belongs to.
+
+        Returns
+        -------
+        `Download`
+            The new row, bound to this state.
+        """
+        self.download = Download.objects.create(
+            observation_id=observation_id,
+            status="Running",
+            unique_id=self.unique_id,
+            user_id=user_id,
+        )
+        self.update_and_send(label=observation_id, status="Starting...")
+        return self.download
+
+    def finish(self, message: str | None = None, error: bool = False) -> None:
+        """Finish the `Download` row, if any, and tell the page.
+
+        Parameters
+        ----------
+        message : `str | None`, optional
+            Detail of why the download ended, by default `None`.
+        error : `bool`, optional
+            Whether the download failed, by default `False`.
+        """
+        if self.download is not None:
+            self.download.finish(message=message, error=error)
+        self.update_and_send(
+            status="Failed." if error else "Done.",
+            message=message or "",
+            done=True,
+            error=error,
+        )
 
     def update_and_send(
         self,
@@ -74,7 +120,23 @@ class DownloadState:
         if error is not None:
             self.error = error
 
+        if self.download is not None:
+            self.download.step = self.status
+            self.download.downloaded_bytes = self.downloaded_bytes
+            self.download.save(update_fields=["step", "downloaded_bytes"])
         self._send()
+
+    def as_message(self) -> dict:
+        """Return the state as the page receives it."""
+        return {
+            "unique_id": self.unique_id,
+            "label": self.label,
+            "message": self.message,
+            "status": self.status,
+            "downloaded_bytes": self.format_bytes(self.downloaded_bytes),
+            "done": self.done,
+            "error": self.error,
+        }
 
     def _send(self) -> None:
         """Sends a download update over the websocket."""
@@ -90,16 +152,7 @@ class DownloadState:
 
         async_to_sync(channel_layer.group_send)(
             group,
-            {
-                "type": self.func_type,
-                "label": self.label,
-                "message": self.message,
-                "status": self.status,
-                "downloaded_bytes": self.format_bytes(self.downloaded_bytes),
-                "unique_id": self.unique_id,
-                "done": self.done,
-                "error": self.error,
-            },
+            {"type": self.func_type, **self.as_message()},
         )
 
     @staticmethod

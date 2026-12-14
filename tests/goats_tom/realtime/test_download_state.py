@@ -2,7 +2,11 @@
 
 from unittest.mock import patch
 
+import pytest
+
+from goats_tom.models import Download
 from goats_tom.realtime import DownloadState
+from goats_tom.tests.factories import UserFactory
 
 
 def test_format_bytes():
@@ -97,3 +101,136 @@ def test_download_state_complete():
         ), "Message not updated correctly during completion"
         assert download_state.done, "Done flag should be True during completion"
         assert not download_state.error, "Error flag should be False during completion"
+
+
+@pytest.fixture
+def send():
+    with patch.object(DownloadState, "_send") as mock_send:
+        yield mock_send
+
+
+@pytest.mark.django_db
+def test_start_creates_and_binds_the_row_and_sends(send):
+    user = UserFactory()
+    state = DownloadState()
+
+    download = state.start(observation_id="GN-2024A-Q-1", user_id=user.pk)
+
+    assert state.download == download
+    assert (download.observation_id, download.status, download.user) == (
+        "GN-2024A-Q-1",
+        "Running",
+        user,
+    )
+    assert download.unique_id == state.unique_id
+    download.refresh_from_db()
+    assert download.step == "Starting..."
+    assert state.label == "GN-2024A-Q-1"
+    send.assert_called_once_with()
+
+
+@pytest.mark.django_db
+def test_update_saves_step_and_bytes_before_sending(send):
+    state = DownloadState()
+    download = state.start(observation_id="GN-2024A-Q-1", user_id=None)
+
+    def saved_when_sent():
+        row = Download.objects.get(pk=download.pk)
+        assert (row.step, row.downloaded_bytes) == ("Unbundling GHOST data...", 2048)
+
+    send.side_effect = saved_when_sent
+    state.update_and_send(status="Unbundling GHOST data...", downloaded_bytes=2048)
+
+    assert send.call_count == 2
+
+
+@pytest.mark.django_db
+def test_update_without_a_row_only_sends(send):
+    state = DownloadState()
+
+    state.update_and_send(status="Starting...")
+
+    assert Download.objects.count() == 0
+    send.assert_called_once_with()
+
+
+@pytest.mark.django_db
+def test_finish_completes_the_row_and_sends_done(send):
+    state = DownloadState()
+    download = state.start(observation_id="GN-2024A-Q-1", user_id=None)
+
+    state.finish()
+
+    download.refresh_from_db()
+    assert (download.done, download.error, download.status) == (
+        True,
+        False,
+        "Completed",
+    )
+    assert download.step == "Done."
+    assert (state.done, state.error, state.status) == (True, False, "Done.")
+    assert send.call_count == 2
+
+
+@pytest.mark.django_db
+def test_finish_with_error_fails_the_row_and_sends_error(send):
+    state = DownloadState()
+    download = state.start(observation_id="GN-2024A-Q-1", user_id=None)
+
+    state.finish(message="boom", error=True)
+
+    download.refresh_from_db()
+    assert (download.done, download.error, download.status) == (True, True, "Failed")
+    assert download.message == "boom"
+    assert download.step == "Failed."
+    assert (state.done, state.error, state.message) == (True, True, "boom")
+
+
+def test_finish_without_a_row_only_sends(send):
+    state = DownloadState()
+
+    state.finish(error=True)
+
+    assert (state.done, state.error, state.status) == (True, True, "Failed.")
+    send.assert_called_once_with()
+
+
+MESSAGE_KEYS = {
+    "unique_id", "label", "message", "status", "downloaded_bytes", "done", "error",
+}
+
+
+def test_as_message_has_the_shape_of_the_sent_payload():
+    state = DownloadState()
+    state.label, state.status, state.downloaded_bytes = "GN-1", "Running", 2048
+
+    message = state.as_message()
+
+    assert set(message) == MESSAGE_KEYS
+    assert message["downloaded_bytes"] == "2 KB"
+
+
+def test_send_adds_the_type_to_the_message():
+    state = DownloadState()
+    with (
+        patch("goats_tom.realtime.download_state.user_group", return_value="g"),
+        patch("goats_tom.realtime.download_state.get_channel_layer"),
+        patch("goats_tom.realtime.download_state.async_to_sync") as to_sync,
+    ):
+        state._send()
+
+    group, payload = to_sync.return_value.call_args.args
+    assert group == "g"
+    assert payload == {"type": "download.message", **state.as_message()}
+
+
+@pytest.mark.django_db
+def test_a_full_save_after_an_update_keeps_the_step_and_size(send):
+    state = DownloadState()
+    download = state.start(observation_id="GN-2024A-Q-1", user_id=None)
+    state.update_and_send(status="Unbundling GHOST data...", downloaded_bytes=2048)
+
+    download.save()
+
+    row = Download.objects.get(pk=download.pk)
+    assert (row.step, row.downloaded_bytes) == ("Unbundling GHOST data...", 2048)
