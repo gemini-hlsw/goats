@@ -19,7 +19,7 @@ from tom_observations.models import ObservationRecord
 
 from goats_tom.astroquery import ObservationsClass, goa_session
 from goats_tom.credentials import MissingCredentialsError, require_credentials
-from goats_tom.models import DataProductMetadata, Download, GOALogin
+from goats_tom.models import DataProductMetadata, GOALogin
 from goats_tom.realtime import DownloadState, NotificationInstance
 from goats_tom.utils import create_name_reduction_map
 
@@ -99,7 +99,7 @@ def _download_goa_files(
                 "Observation record with pk=%s not found. Aborting GOA download.",
                 observation_record_pk,
             )
-            download_state.update_and_send(status="Failed.", error=True)
+            download_state.finish(error=True)
             NotificationInstance.create_and_send(
                 label="Observation record not found.",
                 message="Observation record not found. Cannot start download.",
@@ -117,19 +117,13 @@ def _download_goa_files(
         )
 
         # Create Download record at the start
-        download = Download.objects.create(
-            observation_id=observation_id,
-            status="Running",
-            unique_id=download_state.unique_id,
-            user_id=user,
-        )
+        download = download_state.start(observation_id=observation_id, user_id=user)
         logger.debug("Created new Download record: %s", download.pk)
 
         NotificationInstance.create_and_send(
             message="Download started.",
             label=f"{observation_id}",
         )
-        download_state.update_and_send(label=observation_id, status="Starting...")
 
         # Have to handle logging in for each task.
         prop_data_msg = "Proprietary data will not be downloaded."
@@ -258,7 +252,7 @@ def _download_goa_files(
             logger.warning(
                 "[%s] Target path not created; no files downloaded.", observation_id
             )
-            download.finish()
+            download_state.finish()
             return
 
         downloaded_files = set(sci_files + cal_files)
@@ -334,8 +328,7 @@ def _download_goa_files(
         # Update downloaded and omitted data.
         download.num_files_downloaded = num_files_downloaded
         download.num_files_omitted = num_files_omitted
-        download.finish()
-        download_state.update_and_send(status="Done.", done=True)
+        download_state.finish()
 
         # Build message for notificaiton.
         message = f"Downloaded {num_files_downloaded} files."
@@ -350,8 +343,7 @@ def _download_goa_files(
         logger.info("[%s] Download complete. %s", observation_id, message)
     except TimeLimitExceeded:
         logger.exception("[%s] Task time limit exceeded.", observation_id)
-        download.finish(message="Background task time limit hit.", error=True)
-        download_state.update_and_send(status="Failed.", error=True)
+        download_state.finish(message="Background task time limit hit.", error=True)
         NotificationInstance.create_and_send(
             label=f"{observation_id}",
             message="Background task time limit hit. Consider increasing timeout.",
@@ -360,8 +352,7 @@ def _download_goa_files(
         raise
     except HTTPError as e:
         logger.exception("[%s] HTTP error during GOA download: ", observation_id)
-        download.finish(message=str(e), error=True)
-        download_state.update_and_send(status="Failed.", error=True)
+        download_state.finish(message=str(e), error=True)
         NotificationInstance.create_and_send(
             label=f"{observation_id}",
             message=f"Connection to GOA failed, cannot download files: {e!s}",
@@ -371,8 +362,7 @@ def _download_goa_files(
     except Exception as e:
         logger.exception("[%s] Unexpected error during GOA download: ", observation_id)
         # Catch all other exceptions.
-        download.finish(message=str(e), error=True)
-        download_state.update_and_send(status="Failed.", error=True)
+        download_state.finish(message=str(e), error=True)
         NotificationInstance.create_and_send(
             label=f"{observation_id}",
             message=f"Error during download from GOA: {e!s}",
