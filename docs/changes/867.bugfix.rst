@@ -1,0 +1,1 @@
+Fixed downloads interrupted by a stop not being marked as failed
