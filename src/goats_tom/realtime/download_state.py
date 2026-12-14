@@ -39,6 +39,26 @@ class DownloadState:
         self.download: Download | None = None
 
     @classmethod
+    def from_download(cls, download: Download) -> "DownloadState":
+        """Build the state a `Download` row holds.
+
+        Parameters
+        ----------
+        download : `Download`
+            The saved download.
+        """
+        state = cls()
+        state.unique_id = download.unique_id
+        state.label = download.observation_id
+        state.status = download.step
+        state.downloaded_bytes = download.downloaded_bytes
+        state.message = download.message or ""
+        state.done = download.done
+        state.error = download.error
+        state.download = download
+        return state
+
+    @classmethod
     def fail_interrupted(cls, started_before: datetime) -> int:
         """Fail the unfinished downloads that started before ``started_before``.
 

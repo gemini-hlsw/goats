@@ -62,6 +62,7 @@
     <script src="{% static 'js/toast_manager.js' %}"></script>
     <script src="{% static 'js/modal_manager.js' %}"></script>
     <script src="{% static 'js/download_progress.js' %}"></script>
+    <script src="{% static 'js/updates_socket.js' %}"></script>
     <script src="{% static 'js/navbar_menus.js' %}"></script>
     <script src="{% static 'js/notification_inbox.js' %}"></script>
     <script>
@@ -91,33 +92,21 @@
 
       const wsProtocol = window.location.protocol === "https:" ? "wss" : "ws";
       const wsUrl = `${wsProtocol}://${window.location.host}/ws/updates/`;
-      console.log(wsUrl, "new ws url")
-      const webSocket = new WebSocket(wsUrl);
-      webSocket.onopen = function (event) {
-        console.log("WebSocket connection established");
-      };
-
-      webSocket.onmessage = function (event) {
-        const data = JSON.parse(event.data);
-        if (data.update === "notification") {
-          window.toast.show(data);
-        } else if (data.update == "download") {
-          updateDownloadProgress(data);
-        } else if (data.update === "inbox") {
-          window.inbox?.update(data);
-        } else if (data.update === "gpp_progress") {
-          // A step of a request to GPP ended; the page that made it listens.
-          document.dispatchEvent(new CustomEvent("gpp:progress", { detail: data }));
-        }
-      };
-
-      webSocket.onclose = function (event) {
-        console.log("WebSocket connection closed", event);
-      };
-
-      webSocket.onerror = function (error) {
-        console.log("WebSocket error", error);
-      };
+      new UpdatesSocket(wsUrl, {
+        onOpen: fetchOngoingTasks,
+        onMessage: (data) => {
+          if (data.update === "notification") {
+            window.toast.show(data);
+          } else if (data.update == "download") {
+            updateDownloadProgress(data);
+          } else if (data.update === "inbox") {
+            window.inbox?.update(data);
+          } else if (data.update === "gpp_progress") {
+            // A step of a request to GPP ended; the page that made it listens.
+            document.dispatchEvent(new CustomEvent("gpp:progress", { detail: data }));
+          }
+        },
+      });
     </script>
 
     <script>

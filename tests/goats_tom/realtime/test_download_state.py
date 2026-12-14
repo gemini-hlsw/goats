@@ -227,6 +227,27 @@ def test_send_adds_the_type_to_the_message():
 
 
 @pytest.mark.django_db
+def test_from_download_builds_the_state_of_the_row():
+    download = DownloadFactory(
+        observation_id="GN-1", step="Unbundling GHOST data...", downloaded_bytes=1024,
+        message=None,
+    )
+
+    state = DownloadState.from_download(download)
+
+    assert state.as_message() == {
+        "unique_id": download.unique_id,
+        "label": "GN-1",
+        "message": "",
+        "status": "Unbundling GHOST data...",
+        "downloaded_bytes": "1 KB",
+        "done": False,
+        "error": False,
+    }
+    assert state.download == download
+
+
+@pytest.mark.django_db
 def test_a_full_save_after_an_update_keeps_the_step_and_size(send):
     state = DownloadState()
     download = state.start(observation_id="GN-2024A-Q-1", user_id=None)
