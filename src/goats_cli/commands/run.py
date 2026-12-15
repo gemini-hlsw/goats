@@ -2,8 +2,8 @@
 GOATS CLI run command.
 """
 
+import ast
 import os
-import re
 import subprocess
 import tempfile
 import time
@@ -78,21 +78,65 @@ def _start_process(
         raise
 
 
-def start_redis_server(addrport: str, disable_rdb: bool = True) -> subprocess.Popen:
+def get_installed_redis_address(project_path: Path) -> tuple[str, int]:
+    """Reads the Redis address the project was installed with.
+
+    Parameters
+    ----------
+    project_path : Path
+        Path to the GOATS project.
+
+    Returns
+    -------
+    tuple[str, int]
+        Redis host and port, or the defaults if they cannot be read.
+    """
+    default = (config.host, config.redis_port)
+    generated = project_path / project_path.name / "settings" / "generated.py"
+    try:
+        tree = ast.parse(generated.read_text())
+    except (OSError, SyntaxError, ValueError):
+        return default
+
+    values = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id in (
+                "REDIS_HOST",
+                "REDIS_PORT",
+            ):
+                try:
+                    values[target.id] = ast.literal_eval(node.value)
+                except (ValueError, SyntaxError):
+                    pass
+
+    host = values.get("REDIS_HOST")
+    port = values.get("REDIS_PORT")
+    if not isinstance(host, str) or not isinstance(port, int):
+        return default
+    return host, port
+
+
+def start_redis_server(
+    host: str, port: int, disable_rdb: bool = True
+) -> subprocess.Popen:
     """Starts the Redis server.
 
     Parameters
     ----------
-    addrport: str
-        IP address and port to serve on.
+    host : str
+        Address to bind to.
+    port : int
+        Port to serve on.
 
     Returns
     -------
     subprocess.Popen
         The subprocess.
     """
-    port = re.match(config.addrport_regex_pattern, addrport).group("port")
-    cmd = ["redis-server", "--port", port]
+    cmd = ["redis-server", "--bind", host, "--port", str(port)]
 
     # Don't save to disk if disable_rdb is 'True'.
     if disable_rdb:
@@ -271,19 +315,6 @@ def run(
             ),
         ),
     ] = config.django_addrport,
-    redis_addrport: Annotated[
-        str,
-        typer.Option(
-            "--redis",
-            "-r",
-            callback=utils.validate_addrport,
-            help=(
-                "Address and port for Redis. "
-                "Formats: '6379', 'localhost:6379', '192.168.1.5:6379'. "
-                "Port-only binds to localhost."
-            ),
-        ),
-    ] = config.redis_addrport,
     browser: Annotated[
         Browser,
         typer.Option(
@@ -317,7 +348,6 @@ def run(
     web interface.
     """
     goats_version = utils.get_version()
-    redis_host, redis_port = utils.parse_addrport(redis_addrport)
     django_host, django_port = utils.parse_addrport(addrport)
     start_time = datetime.now(timezone.utc).isoformat()
 
@@ -347,6 +377,7 @@ def run(
     project_path = directory.resolve() / project_name
 
     manage_file = validate_project_structure(project_path)
+    redis_host, redis_port = get_installed_redis_address(project_path)
 
     sync_goats_files(project_path, goats_version, full_recopy=full_recopy)
 
@@ -383,7 +414,7 @@ def run(
         _start_process(
             ProcessName.REDIS,
             startup_results,
-            partial(start_redis_server, redis_addrport),
+            partial(start_redis_server, redis_host, redis_port),
             process_manager,
         )
 

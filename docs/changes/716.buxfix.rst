@@ -1,1 +1,0 @@
-Fixed external pages not opening in a new browser tab
