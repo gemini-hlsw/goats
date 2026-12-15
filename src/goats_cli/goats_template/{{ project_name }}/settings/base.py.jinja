@@ -164,7 +164,7 @@ CHANNEL_LAYERS = {
 }
 """Channels layer configuration for websockets."""
 
-DRAMATIQ_REDIS_URL = "redis://{{ REDIS_HOST }}:{{ REDIS_PORT }}/1"
+DRAMATIQ_REDIS_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/1"
 """Redis URL for Dramatiq broker."""
 
 DRAMATIQ_BROKER = {

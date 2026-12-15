@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from goats_cli.commands.install import copy_goats_files
-from goats_cli.commands.run import sync_goats_files
+from goats_cli.commands.run import get_installed_redis_address, sync_goats_files
 
 
 @pytest.fixture(autouse=True)
@@ -30,7 +30,7 @@ def silence_cli_output(mocker):
     mocker.patch("goats_cli.commands.run.utils.wait")
 
 
-def _create_test_project(tmp_path, mocker):
+def _create_test_project(tmp_path, mocker, redis_host="localhost", redis_port=6379):
     """Helper: create a fresh rendered GOATS project."""
     project_path = tmp_path / "GOATS"
     data = {
@@ -38,8 +38,8 @@ def _create_test_project(tmp_path, mocker):
         "secret_key": "TEST",
         "create_date": "2025-01-01T00:00:00Z",
         "goats_version": "25.11.0",
-        "redis_host": "localhost",
-        "redis_port": 6379,
+        "redis_host": redis_host,
+        "redis_port": redis_port,
     }
     copy_goats_files(project_path, data)
     return project_path
@@ -181,3 +181,38 @@ def test_dynamic_settings_updates_on_version_change(tmp_path, mocker):
     assert updated_content != original_content
     assert "25.11.1" in updated_content
     assert "25.11.0" not in updated_content
+
+
+def test_dramatiq_redis_url_uses_installed_redis_address(tmp_path, mocker):
+    """Dramatiq's Redis URL follows the installed Redis address."""
+    project_path = _create_test_project(
+        tmp_path, mocker, redis_host="redis.example.org", redis_port=6380
+    )
+    settings_dir = project_path / "GOATS" / "settings"
+
+    namespace = {}
+    exec((settings_dir / "generated.py").read_text(), namespace)
+    (line,) = [
+        line
+        for line in (settings_dir / "base.py").read_text().splitlines()
+        if line.startswith("DRAMATIQ_REDIS_URL =")
+    ]
+    exec(line, namespace)
+
+    assert namespace["DRAMATIQ_REDIS_URL"] == "redis://redis.example.org:6380/1"
+
+
+def test_get_installed_redis_address_reads_installed_values(tmp_path, mocker):
+    """The installed Redis address is read back from generated.py."""
+    project_path = _create_test_project(
+        tmp_path, mocker, redis_host="redis.example.org", redis_port=6380
+    )
+
+    assert get_installed_redis_address(project_path) == ("redis.example.org", 6380)
+
+
+def test_get_installed_redis_address_default_render(tmp_path, mocker):
+    """A default install yields the default Redis address."""
+    project_path = _create_test_project(tmp_path, mocker)
+
+    assert get_installed_redis_address(project_path) == ("localhost", 6379)

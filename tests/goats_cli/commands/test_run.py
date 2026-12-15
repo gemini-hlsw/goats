@@ -7,6 +7,7 @@ import typer
 from goats_cli import cli
 from goats_cli.commands.run import (
     _start_process,
+    get_installed_redis_address,
     start_background_workers,
     start_django_server,
     start_redis_server,
@@ -48,7 +49,11 @@ def base_mocks(mocker):
         ),
         "parse_addrport": mocker.patch(
             "goats_cli.commands.run.utils.parse_addrport",
-            side_effect=[("localhost", 6379), ("127.0.0.1", 8000)],
+            side_effect=[("127.0.0.1", 8000)],
+        ),
+        "redis_address": mocker.patch(
+            "goats_cli.commands.run.get_installed_redis_address",
+            return_value=("localhost", 6379),
         ),
         "check_version": mocker.patch("goats_cli.commands.run.check_version"),
         "validate_project_structure": mocker.patch(
@@ -137,13 +142,10 @@ def test_start_redis_server_builds_correct_command(
 ):
     """start_redis_server constructs the correct redis-server command line."""
     mock_popen = mocker.patch("goats_cli.commands.run.subprocess.Popen")
-    mock_match = mocker.MagicMock()
-    mock_match.group.return_value = "6379"
-    mocker.patch("goats_cli.commands.run.re.match", return_value=mock_match)
 
-    start_redis_server("localhost:6379", disable_rdb=disable_rdb)
+    start_redis_server("localhost", 6379, disable_rdb=disable_rdb)
 
-    expected_cmd_prefix = ["redis-server", "--port", "6379"]
+    expected_cmd_prefix = ["redis-server", "--bind", "localhost", "--port", "6379"]
     expected_cmd = expected_cmd_prefix + expect_extra_args
 
     mock_popen.assert_called_once()
@@ -293,8 +295,6 @@ def test_run_cli_basic_flow(mocker, cli_runner, base_mocks, responsive):
             "2",
             "--addrport",
             "127.0.0.1:8000",
-            "--redis",
-            "localhost:6379",
             "--browser",
             "default",
         ],
@@ -317,7 +317,8 @@ def test_run_cli_basic_flow(mocker, cli_runner, base_mocks, responsive):
     assert base_mocks["check_port_not_in_use"].call_count == 2
 
     # All four start_* helpers called.
-    base_mocks["start_redis"].assert_called_once()
+    base_mocks["start_redis"].assert_called_once_with("localhost", 6379)
+    base_mocks["check_port_not_in_use"].assert_any_call("Redis", "localhost", 6379)
     base_mocks["start_django"].assert_called_once()
     base_mocks["start_workers"].assert_called_once()
     base_mocks["start_scheduler"].assert_called_once()
@@ -332,6 +333,37 @@ def test_run_cli_basic_flow(mocker, cli_runner, base_mocks, responsive):
     base_mocks["start_table"].assert_called_once()
     base_mocks["stop_table"].assert_called_once()
     base_mocks["success"].assert_any_call("GOATS has shut down. Goodbye!")
+
+
+def test_run_cli_uses_installed_redis_address(mocker, cli_runner, base_mocks):
+    """run starts Redis on the address the project was installed with."""
+    base_mocks["redis_address"].return_value = ("redis.example.org", 6380)
+    mocker.patch("goats_cli.commands.run.time.sleep", side_effect=KeyboardInterrupt)
+
+    result = cli_runner.invoke(cli, ["run", "--directory", str(Path("/fake"))])
+
+    assert result.exit_code == 0
+    base_mocks["start_redis"].assert_called_once_with("redis.example.org", 6380)
+    base_mocks["check_port_not_in_use"].assert_any_call(
+        "Redis", "redis.example.org", 6380
+    )
+
+
+@pytest.mark.parametrize("flag", ["-r", "--redis"])
+def test_run_cli_rejects_redis_option(cli_runner, base_mocks, flag):
+    """run no longer accepts a Redis address option."""
+    result = cli_runner.invoke(cli, ["run", flag, "6379"])
+
+    assert result.exit_code == 2
+    base_mocks["start_redis"].assert_not_called()
+
+
+def test_get_installed_redis_address_defaults_without_generated_file(tmp_path):
+    """The helper falls back to the defaults when generated.py is missing."""
+    assert get_installed_redis_address(tmp_path / "GOATS") == (
+        config.host,
+        config.redis_port,
+    )
 
 
 def test_run_cli_redis_missing(mocker, cli_runner, base_mocks):
