@@ -1,6 +1,7 @@
 /**
  * Class representing an Exposure Mode editor.
- * - For IMAGING mode: handles multiple filters with tabs, each with its own exposure mode.
+ * - For IMAGING mode: one general exposure for every filter, or, once asked, one
+ *   per filter on tabs, each with its own exposure mode.
  * - For LONG_SLIT mode: handles a single exposure mode without filters.
  */
 class ExposureModeEditor {
@@ -8,9 +9,13 @@ class ExposureModeEditor {
   #readOnly;
   #idPrefix;
   #filterLabels;
-  #filterSelector;
   #mode; // "imaging" or "longSlit"
   #exposures; // Array of {filter, select, inputs} for imaging, or single object for longSlit
+  #general = null; // Imaging: the exposure every filter takes unless they differ.
+  #checked = false; // Imaging: whether each filter has its own exposure.
+  #openIndex = 0; // Imaging: the filter whose tab is open.
+  #allTab = null;
+  #tabs = [];
 
   /**
    * Create an ExposureModeEditor.
@@ -21,11 +26,10 @@ class ExposureModeEditor {
    * @param {boolean} [options.readOnly=false] - Whether the fields should be read-only.
    * @param {string} [options.idPrefix="exposure"] - ID prefix for elements.
    * @param {Object} [options.filterLabels={}] - Display name by GPP filter value.
-   * @param {boolean} [options.filterSelector=true] - Whether to offer the filter selector.
    */
   constructor(
     parentElement,
-    { mode = "imaging", data = null, readOnly = false, idPrefix = "exposure", filterLabels = {}, filterSelector = true } = {}
+    { mode = "imaging", data = null, readOnly = false, idPrefix = "exposure", filterLabels = {} } = {}
   ) {
     if (!(parentElement instanceof HTMLElement)) {
       throw new Error(
@@ -36,7 +40,6 @@ class ExposureModeEditor {
     this.#readOnly = readOnly;
     this.#idPrefix = idPrefix;
     this.#filterLabels = filterLabels ?? {};
-    this.#filterSelector = filterSelector;
     this.#mode = mode.toLowerCase();
     this.#container = Utils.createElement("div", ["d-flex", "flex-column"]);
     parentElement.appendChild(this.#container);
@@ -124,84 +127,194 @@ class ExposureModeEditor {
   }
 
   /**
-   * Render IMAGING mode with filter selector.
+   * Render IMAGING mode: the tab line with its checkbox, the general exposure and
+   * a panel per filter.
    * @private
    */
   #renderImaging() {
     if (this.#exposures.length === 0) return;
 
-    if (this.#filterSelector) {
-      // Filter selector
-      const filterRow = Utils.createElement("div", ["row", "g-3", "mb-3"]);
-      const filterCol = Utils.createElement("div", "col-md-6");
-      const filterLabel = this.#createLabel("Select Filter", "filter-selector");
+    const first = this.#exposures[0];
+    this.#general = {
+      exposureTimeMode: first.exposureTimeMode,
+      mode: first.mode,
+      select: null,
+      inputs: {},
+    };
+    const several = this.#exposures.length > 1;
+    const signature = (exposure) =>
+      JSON.stringify(this.#getExposureTimeMode(exposure));
 
-      const filterSelect = Utils.createElement("select", "form-select");
-      // No name: this only navigates between filters, it is not part of the payload.
-      filterSelect.id = "filter-selector";
+    // Panels first, so the exposures they build can be compared.
+    const panels = Utils.createElement("div");
+    panels.append(this.#buildExposurePanel(this.#general, "general"));
+    this.#exposures.forEach((exposure, index) => {
+      panels.append(this.#buildExposurePanel(exposure, String(index)));
+    });
+    this.#checked =
+      several &&
+      this.#exposures.some((exposure) => signature(exposure) !== signature(first));
+    // Exposures that differ are the observation's own, so none follows the general.
+    this.#exposures.forEach((exposure) => (exposure.touched = this.#checked));
 
-      this.#exposures.forEach((exposure, index) => {
-        const opt = Utils.createElement("option");
-        opt.value = index;
-        opt.textContent = exposure.filter
-          ? Formatters.filterName(exposure.filter, this.#filterLabels)
-          : `Filter ${index + 1}`;
-        filterSelect.append(opt);
-      });
+    const names = this.#exposures.map((exposure, index) => this.#filterName(exposure, index));
 
-      filterSelect.disabled = this.#readOnly && this.#mode !== "imaging";
-      filterSelect.addEventListener("change", (e) => {
-        this.#displayExposure(parseInt(e.target.value));
-      });
+    // One tab with every name while the filters share the exposure, one per
+    // filter once each has its own.
+    const tabLine = Utils.createElement("div", [
+      "d-flex",
+      "align-items-end",
+      "justify-content-between",
+      "border-bottom",
+    ]);
+    const strip = Utils.createElement("ul", ["nav", "nav-tabs", "border-bottom-0", "gpp-filter-tabs"]);
+    const addTab = (text, onClick) => {
+      const item = Utils.createElement("li", "nav-item");
+      const tab = Utils.createElement("button", "nav-link");
+      tab.type = "button";
+      tab.textContent = text;
+      tab.addEventListener("click", onClick);
+      item.append(tab);
+      strip.append(item);
+      return tab;
+    };
+    this.#allTab = addTab(names.join(Formatters.FILTER_SEPARATOR), () => {});
+    this.#allTab.classList.add("active");
+    this.#tabs = several
+      ? names.map((name, index) =>
+          addTab(name, () => {
+            this.#openIndex = index;
+            this.#refresh();
+          })
+        )
+      : [];
+    tabLine.append(strip);
+    if (several) tabLine.append(this.#buildCheckbox());
 
-      filterCol.append(filterLabel, filterSelect);
-      filterRow.append(filterCol);
-      this.#container.append(filterRow);
-    }
-
-    // Content container for current exposure
-    const contentContainer = Utils.createElement("div");
-    contentContainer.id = "exposure-content";
-    this.#container.append(contentContainer);
-
-    // Display first exposure
-    this.#displayExposure(0);
+    const pane = Utils.createElement("div", "pt-3");
+    pane.append(panels);
+    this.#container.append(tabLine, pane);
+    this.#refresh();
   }
 
   /**
-   * Display a specific exposure's fields.
+   * The short name of a filter.
    * @private
+   * @param {Object} exposure
    * @param {number} index
+   * @returns {string}
    */
-  #displayExposure(index) {
-    const contentContainer = this.#container.querySelector("#exposure-content");
-    contentContainer.innerHTML = "";
+  #filterName(exposure, index) {
+    return exposure.filter
+      ? Formatters.filterName(exposure.filter, this.#filterLabels)
+      : `Filter ${index + 1}`;
+  }
 
-    const exposure = this.#exposures[index];
-    if (!exposure) return;
+  /**
+   * Build the "Different exposure per filter" checkbox.
+   * @private
+   * @returns {HTMLElement}
+   */
+  #buildCheckbox() {
+    const wrapper = Utils.createElement("div", ["form-check", "mb-2"]);
+    const id = `${this.#idPrefix}-different`;
+    const checkbox = Utils.createElement("input", "form-check-input");
+    checkbox.type = "checkbox";
+    checkbox.id = id;
+    checkbox.checked = this.#checked;
+    checkbox.disabled = this.#readOnly;
+    const label = Utils.createElement("label", "form-check-label");
+    label.htmlFor = id;
+    label.textContent = "Different exposure per filter";
+    checkbox.addEventListener("change", () => {
+      this.#checked = checkbox.checked;
+      if (this.#checked) this.#seedUntouched();
+      this.#refresh();
+    });
+    wrapper.append(checkbox, label);
+    return wrapper;
+  }
+
+  /**
+   * Give the filters the user has not edited the general exposure.
+   * @private
+   */
+  #seedUntouched() {
+    this.#exposures.forEach((exposure) => {
+      if (exposure.touched) return;
+      exposure.select.value = this.#general.select.value;
+      Object.keys(this.#general.inputs).forEach((key) => {
+        exposure.inputs[key].querySelector("input").value =
+          this.#general.inputs[key].querySelector("input").value;
+      });
+      this.#updateVisibility(exposure);
+      exposure.select
+        .closest("[data-exposure]")
+        .querySelectorAll("input")
+        .forEach((input) => input.getAttribute("aria-required") && Utils.recheckRequired(input));
+    });
+  }
+
+  /**
+   * Show what the checkbox and the open tab ask for, the rest kept out of sight.
+   * @private
+   */
+  #refresh() {
+    const several = this.#exposures.length > 1;
+    const showFilters = several && this.#checked;
+    this.#container.querySelectorAll("[data-exposure]").forEach((panel) => {
+      const key = panel.dataset.exposure;
+      const show = key === "general" ? !showFilters : showFilters && key === String(this.#openIndex);
+      panel.classList.toggle("d-none", !show);
+    });
+    this.#allTab.closest("li").classList.toggle("d-none", showFilters);
+    this.#tabs.forEach((tab) => tab.closest("li").classList.toggle("d-none", !showFilters));
+    this.#tabs.forEach((tab, index) =>
+      tab.classList.toggle("active", index === this.#openIndex)
+    );
+  }
+
+  /**
+   * Build the panel of one exposure: its mode and its numbers. Its fields carry
+   * no name, as the form sends every filter's exposure together.
+   * @private
+   * @param {Object} exposure
+   * @param {string} key - "general" or the filter's index.
+   * @returns {HTMLElement}
+   */
+  #buildExposurePanel(exposure, key) {
+    const panel = Utils.createElement("div");
+    panel.dataset.exposure = key;
 
     // Mode selector
     exposure.select = this.#createSelect(
-      `${this.#idPrefix}-select-${index}`,
+      `${this.#idPrefix}-select-${key}`,
       exposure.mode,
-      () => this.#updateVisibility(index)
+      () => this.#updateVisibility(exposure)
     );
     const selectCol = Utils.createElement("div", "col-12");
     selectCol.append(
-      this.#createLabel("Exposure Mode", `${this.#idPrefix}-select-${index}`),
+      this.#createLabel("Exposure Mode", `${this.#idPrefix}-select-${key}`),
       exposure.select
     );
     const selectRow = Utils.createElement("div", ["row", "g-3", "mb-3"]);
     selectRow.append(selectCol);
-    contentContainer.append(selectRow);
+    panel.append(selectRow);
 
     // Input fields
-    exposure.inputs = this.#buildInputs(
-      `${this.#idPrefix}-${index}`,
-      exposure.exposureTimeMode
-    );
-    this.#populateInputs(exposure.inputs, exposure.mode);
-    contentContainer.append(this.#buildFieldsRow(exposure.inputs, exposure.mode));
+    exposure.inputs = this.#buildInputs(`${this.#idPrefix}-${key}`, exposure.exposureTimeMode);
+    panel.append(this.#buildFieldsRow(exposure.inputs, exposure.mode));
+    panel.querySelectorAll("[name]").forEach((field) => {
+      field.dataset.field = field.name;
+      field.removeAttribute("name");
+    });
+    // A filter edited by the user stops following the general exposure.
+    if (!this.#readOnly && key !== "general") {
+      ["input", "change"].forEach((type) =>
+        panel.addEventListener(type, () => (exposure.touched = true))
+      );
+    }
+    return panel;
   }
 
   /**
@@ -215,7 +328,7 @@ class ExposureModeEditor {
     exposure.select = this.#createSelect(
       `${this.#idPrefix}-select`,
       exposure.mode,
-      () => this.#updateVisibility()
+      () => this.#updateVisibility(exposure)
     );
     const selectCol = Utils.createElement("div", "col-12");
     selectCol.append(
@@ -430,12 +543,10 @@ class ExposureModeEditor {
   /**
    * Update field visibility based on selected mode.
    * @private
-   * @param {number} [index] - For imaging mode, the tab index. Omit for longSlit.
+   * @param {Object} exposure - The exposure whose mode changed.
    */
-  #updateVisibility(index) {
-    const exposure = index !== undefined ? this.#exposures[index] : this.#exposures;
-    const mode = exposure.select.value;
-    const isSN = mode === Lookups.exposureTimeMode.SIGNAL_TO_NOISE;
+  #updateVisibility(exposure) {
+    const isSN = exposure.select.value === Lookups.exposureTimeMode.SIGNAL_TO_NOISE;
     const inputs = exposure.inputs;
 
     this.#toggleField(inputs.snInput, isSN);
@@ -453,13 +564,59 @@ class ExposureModeEditor {
     if (this.#mode === "imaging") {
       return this.#exposures.map((exposure) => ({
         filter: exposure.filter,
-        exposureTimeMode: this.#getExposureTimeMode(exposure),
+        exposureTimeMode: this.#getExposureTimeMode(this.#effective(exposure)),
       }));
     } else {
       return {
         exposureTimeMode: this.#getExposureTimeMode(this.#exposures),
       };
     }
+  }
+
+  /**
+   * The exposure a filter takes: its own once each has one, else the general.
+   * @private
+   * @param {Object} exposure
+   * @returns {Object}
+   */
+  #effective(exposure) {
+    return this.#checked && this.#exposures.length > 1 ? exposure : this.#general;
+  }
+
+  /**
+   * Each filter of an imaging observation with its effective exposure, as the
+   * form names the fields of one: what the form sends for imaging.
+   * @returns {Array<Object<string, string>>}
+   */
+  getFilterFields() {
+    if (this.#mode !== "imaging") return [];
+    return this.#exposures.map((exposure) => {
+      const fields = { filter: exposure.filter };
+      this.#effective(exposure)
+        .select.closest("[data-exposure]")
+        .querySelectorAll("[data-field]")
+        .forEach((field) => (fields[field.dataset.field] = field.value));
+      return fields;
+    });
+  }
+
+  /**
+   * Bring an incomplete filter on screen: a required check skips what is out of
+   * sight, so one left empty off screen would go unnoticed. The open one is kept
+   * if it is incomplete.
+   */
+  showIncompleteFilter() {
+    if (this.#mode !== "imaging" || this.#readOnly || !this.#checked) return;
+    if (this.#exposures.length < 2) return;
+    const incomplete = (exposure) =>
+      [...exposure.select.closest("[data-exposure]").querySelectorAll('[aria-required="true"]')].some(
+        (input) => !input.value.trim()
+      );
+    if (incomplete(this.#exposures[this.#openIndex])) return;
+    const index = this.#exposures.findIndex(incomplete);
+    if (index < 0) return;
+    this.#openIndex = index;
+    this.#refresh();
   }
 
   /**

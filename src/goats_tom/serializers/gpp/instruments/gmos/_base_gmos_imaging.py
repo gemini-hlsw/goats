@@ -13,6 +13,7 @@ from rest_framework import serializers
 from goats_tom.serializers.gpp._base_gpp import _BaseGPPSerializer
 from goats_tom.serializers.gpp.instruments.gmos.exposure_mode import (
     ExposureModeSerializer,
+    normalize_blank_fields,
 )
 from goats_tom.serializers.gpp.instruments.gmos.imaging_variant import (
     ImagingVariantSerializer,
@@ -23,51 +24,20 @@ class _BaseGMOSImagingSerializer(_BaseGPPSerializer):
     """
     Base serializer for GMOS imaging input data.
 
-    Updating an observation only submits the offset variant; filters, binning,
-    read mode and ROI are displayed read-only. Creating one from an approved
-    configuration also submits that configuration's filters, together with a
-    single exposure time mode applied to all of them. This does not extend the
-    long-slit GMOS base because that one always requires an exposure mode.
+    Submits the offset variant and the filters, each with its own exposure time
+    mode, as the form sends them in ``imagingFilters``: always when creating from
+    an approved configuration, and when updating only once the user changed them.
+    Binning, read mode and ROI are displayed read-only.
+    This does not extend the long-slit GMOS base because that one always requires
+    an exposure mode.
     """
 
     filter_enum: type[Enum] | None = None
     """The site specific filter enum, defined by the subclasses."""
 
-    hiddenImagingFiltersInput = serializers.CharField(
-        required=False, allow_blank=True, allow_null=True
-    )
-
-    def validate_hiddenImagingFiltersInput(self, value: str) -> list[str]:
-        """
-        Validate the comma separated filters against the instrument enum.
-
-        Parameters
-        ----------
-        value : str
-            The comma separated filters.
-
-        Returns
-        -------
-        list[str]
-            The parsed filters.
-
-        Raises
-        ------
-        serializers.ValidationError
-            If any filter is unknown to the instrument.
-        """
-        filters = [f.strip() for f in value.split(",") if f.strip()]
-        allowed = {f.value for f in self.filter_enum} if self.filter_enum else set()
-        unknown = [f for f in filters if f not in allowed]
-        if unknown:
-            raise serializers.ValidationError(
-                f"Unknown filters for this instrument: {', '.join(unknown)}."
-            )
-        return filters
-
     def to_internal_value(self, data: dict[str, Any]) -> dict[str, Any]:
         """
-        Deserialize the input data and validate the offset variant.
+        Deserialize the input data and validate the filters and the offset variant.
 
         Parameters
         ----------
@@ -82,17 +52,11 @@ class _BaseGMOSImagingSerializer(_BaseGPPSerializer):
         Raises
         ------
         serializers.ValidationError
-            If the offset variant is not valid JSON.
+            If the filters or the offset variant are invalid.
         """
         internal = super().to_internal_value(data)
         self._variant_serializer = None
-        self._exposure_mode_serializer = None
-
-        # Only creating from an approved configuration submits an exposure mode.
-        if data.get("exposureModeSelect"):
-            exposure_mode_serializer = ExposureModeSerializer(data=data)
-            exposure_mode_serializer.is_valid(raise_exception=True)
-            self._exposure_mode_serializer = exposure_mode_serializer
+        self._filters = self._parse_filters(data.get("imagingFilters"))
 
         raw_variant = data.get("imagingOffsetVariant")
         if raw_variant in (None, ""):
@@ -111,6 +75,58 @@ class _BaseGMOSImagingSerializer(_BaseGPPSerializer):
 
         return internal
 
+    def _parse_filters(
+        self, raw: str | list | None
+    ) -> list[tuple[str, ExposureModeSerializer]]:
+        """
+        Validate each filter and its exposure time mode.
+
+        Parameters
+        ----------
+        raw : str | list | None
+            The filters as the form sends them: a JSON list of objects, each with
+            the filter and the exposure fields of one.
+
+        Returns
+        -------
+        list[tuple[str, ExposureModeSerializer]]
+            Each filter with its validated exposure mode serializer.
+
+        Raises
+        ------
+        serializers.ValidationError
+            If the JSON is invalid, a filter is unknown to the instrument, or an
+            exposure is incomplete.
+        """
+        if raw in (None, ""):
+            return []
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError:
+                raise serializers.ValidationError(
+                    {"imagingFilters": "Invalid JSON for the filters."}
+                )
+        if not isinstance(raw, list):
+            raise serializers.ValidationError(
+                {"imagingFilters": "The filters must be a list."}
+            )
+
+        allowed = {f.value for f in self.filter_enum} if self.filter_enum else set()
+        filters = []
+        for item in raw:
+            filter_ = item.get("filter") if isinstance(item, dict) else None
+            if filter_ not in allowed:
+                message = f"Unknown filter for this instrument: {filter_}."
+                raise serializers.ValidationError({"imagingFilters": message})
+            exposure_mode = ExposureModeSerializer(data=normalize_blank_fields(item))
+            if not exposure_mode.is_valid():
+                raise serializers.ValidationError(
+                    {"imagingFilters": {filter_: exposure_mode.errors}}
+                )
+            filters.append((filter_, exposure_mode))
+        return filters
+
     def format_gpp(self) -> dict[str, Any] | None:
         """
         Format validated GMOS imaging data for GPP.
@@ -127,19 +143,11 @@ class _BaseGMOSImagingSerializer(_BaseGPPSerializer):
             if variant_data:
                 result["variant"] = variant_data
 
-        filters = self.validated_data.get("hiddenImagingFiltersInput") or []
+        filters = getattr(self, "_filters", [])
         if filters:
-            exposure_mode = (
-                self._exposure_mode_serializer.format_gpp()
-                if self._exposure_mode_serializer is not None
-                else None
-            )
             result["filters"] = [
-                {
-                    "filter": f,
-                    **({"exposureTimeMode": exposure_mode} if exposure_mode else {}),
-                }
-                for f in filters
+                {"filter": f, "exposureTimeMode": exposure_mode.format_gpp()}
+                for f, exposure_mode in filters
             ]
 
         return result if result else None

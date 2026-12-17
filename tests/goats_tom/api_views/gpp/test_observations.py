@@ -672,17 +672,31 @@ class TestGPPObservationViewSet:
         assert target_props.name == "RAPID test-target"
         assert obs_props.observer_notes == "RAPID\nFollow up"
 
-    @pytest.mark.parametrize(
-        "site, first_filter, second_filter",
-        [
-            ("NORTH", "G_PRIME", "R_PRIME"),
-            ("SOUTH", "G_PRIME", "R_PRIME"),
-        ],
-    )
-    def test_create_and_save_builds_a_gmos_imaging_too(
-        self, mocker, site, first_filter, second_filter
-    ):
-        """A GMOS imaging ToO sends its one exposure to every filter."""
+    IMAGING_FORM = {
+        "finderCharts": "{}",
+        "elevationRangeSelect": "Air Mass",
+        "airMassMinimumInput": "1.0",
+        "airMassMaximumInput": "2.0",
+        "posAngleConstraintModeSelect": "UNBOUNDED",
+        "scienceBand": "BAND1",
+        "timingWindows": "[]",
+    }
+    TIME_AND_COUNT = {
+        "exposureModeSelect": "Time & Count",
+        "exposureTimeInput": "30",
+        "numExposuresInput": "4",
+        "countWavelengthInput": "500",
+    }
+    SIGNAL_TO_NOISE = {
+        "exposureModeSelect": "Signal / Noise",
+        "snInput": "100",
+        "snWavelengthInput": "600",
+    }
+
+    @pytest.mark.parametrize("site", ["NORTH", "SOUTH"])
+    @pytest.mark.parametrize("different", [False, True])
+    def test_create_and_save_builds_a_gmos_imaging_too(self, mocker, site, different):
+        """A GMOS imaging ToO sends each filter its own exposure."""
         mode = f"GMOS_{site}_IMAGING"
         self._mock_validated_serializers(mocker)
         # Keep the real observation serializer to build the imaging mode.
@@ -698,23 +712,18 @@ class TestGPPObservationViewSet:
             "goats_tom.api_views.gpp.observations.CreateObservationInput",
             new=CreateObservationInput,
         )
+        second = self.SIGNAL_TO_NOISE if different else self.TIME_AND_COUNT
+        filters = [
+            {"filter": "G_PRIME", **self.TIME_AND_COUNT},
+            {"filter": "R_PRIME", **second},
+        ]
 
         request = self.factory.post(
             self.observation_create_and_save_url,
             {
-                "finderCharts": "{}",
+                **self.IMAGING_FORM,
                 "hiddenObservingModeInput": mode,
-                "hiddenImagingFiltersInput": f"{first_filter},{second_filter}",
-                "exposureModeSelect": "Time & Count",
-                "exposureTimeInput": "30",
-                "numExposuresInput": "4",
-                "countWavelengthInput": "500",
-                "elevationRangeSelect": "Air Mass",
-                "airMassMinimumInput": "1.0",
-                "airMassMaximumInput": "2.0",
-                "posAngleConstraintModeSelect": "UNBOUNDED",
-                "scienceBand": "BAND1",
-                "timingWindows": "[]",
+                "imagingFilters": json.dumps(filters),
             },
         )
         force_authenticate(request, user=self.user_with_login)
@@ -724,13 +733,16 @@ class TestGPPObservationViewSet:
         assert response.status_code == status.HTTP_201_CREATED
         create_input = client.observation.create.call_args.kwargs["input"]
         observing_mode = create_input.set_.observing_mode
-        filters = getattr(observing_mode, f"gmos_{site.lower()}_imaging").filters
-        assert [f.filter_ for f in filters] == [first_filter, second_filter]
-        # The one exposure is sent to every filter.
-        for f in filters:
-            assert f.exposure_time_mode.time_and_count.count == 4
-            assert f.exposure_time_mode.time_and_count.time.seconds == 30.0
-            assert f.exposure_time_mode.signal_to_noise is None
+        sent = getattr(observing_mode, f"gmos_{site.lower()}_imaging").filters
+        assert [f.filter_ for f in sent] == ["G_PRIME", "R_PRIME"]
+        assert sent[0].exposure_time_mode.time_and_count.count == 4
+        assert sent[0].exposure_time_mode.time_and_count.time.seconds == 30.0
+        assert sent[0].exposure_time_mode.signal_to_noise is None
+        if different:
+            assert sent[1].exposure_time_mode.signal_to_noise.value == 100.0
+            assert sent[1].exposure_time_mode.time_and_count is None
+        else:
+            assert sent[1].exposure_time_mode == sent[0].exposure_time_mode
         requirements = create_input.set_.science_requirements
         assert requirements.spectroscopy is None
         assert requirements.model_dump(by_alias=True, exclude_none=True)["imaging"] == {
@@ -738,7 +750,69 @@ class TestGPPObservationViewSet:
             "broadFilters": False,
             "combinedFilters": False,
         }
+        # The observation's own exposure is the first filter's.
         assert requirements.exposure_time_mode.time_and_count.count == 4
+        assert requirements.exposure_time_mode.signal_to_noise is None
+
+    def _update_imaging(self, mocker, site, extra):
+        """Update an imaging observation with the real observation serializer."""
+        mode = f"GMOS_{site}_IMAGING"
+        self._mock_validated_serializers(mocker)
+        mocker.patch(
+            "goats_tom.api_views.gpp.observations.ObservationSerializer",
+            new=ObservationSerializer,
+        )
+        client = self._mock_update_client(mocker)
+        update_view = GPPObservationViewSet.as_view({"post": "update_only"})
+        request = self.factory.post(
+            self.observation_update_and_save_url,
+            {
+                **self.IMAGING_FORM,
+                "hiddenObservingModeInput": mode,
+                "imagingOffsetVariant": json.dumps(
+                    {
+                        "variant": "GROUPED",
+                        "wavelengthOrder": "INCREASING",
+                        "skyOffsetCount": 1,
+                        "offsets": "SPIRAL",
+                        "spiralSize": 12.0,
+                        "skyOffsets": "NONE",
+                    }
+                ),
+                **extra,
+            },
+        )
+        force_authenticate(request, user=self.user_with_login)
+
+        response = update_view(request)
+
+        assert response.status_code == status.HTTP_201_CREATED
+        properties = client.observation.update_by_id.call_args.kwargs["properties"]
+        client.observation.create.assert_not_called()
+        return getattr(properties.observing_mode, f"gmos_{site.lower()}_imaging")
+
+    @pytest.mark.parametrize("site", ["NORTH", "SOUTH"])
+    def test_update_only_sends_each_filters_exposure(self, mocker, site):
+        """An edited imaging observation sends every filter with its exposure."""
+        filters = [
+            {"filter": "G_PRIME", **self.TIME_AND_COUNT},
+            {"filter": "R_PRIME", **self.SIGNAL_TO_NOISE},
+        ]
+
+        imaging = self._update_imaging(
+            mocker, site, {"imagingFilters": json.dumps(filters)}
+        )
+
+        assert [f.filter_ for f in imaging.filters] == ["G_PRIME", "R_PRIME"]
+        assert imaging.filters[0].exposure_time_mode.time_and_count.count == 4
+        assert imaging.filters[1].exposure_time_mode.signal_to_noise.value == 100.0
+
+    @pytest.mark.parametrize("site", ["NORTH", "SOUTH"])
+    def test_update_only_without_imaging_filters_sends_none(self, mocker, site):
+        """An untouched imaging observation leaves its filters to GPP."""
+        imaging = self._update_imaging(mocker, site, {})
+
+        assert imaging.filters is None
 
     def test_update_only_does_not_label_the_too_activation(self, mocker):
         """Only new observations are labelled; an update leaves them as they are."""
@@ -2851,3 +2925,42 @@ def test_a_long_slit_mode_gets_no_imaging_science_requirements():
     )
 
     assert requirements.imaging is None
+
+
+def test_imaging_science_requirements_take_the_first_filters_exposure():
+    """The requirements' exposure is the first filter's, however many differ."""
+    filters = [
+        {
+            "filter": "G_PRIME",
+            "exposureModeSelect": "Signal / Noise",
+            "snInput": "100",
+            "snWavelengthInput": "500",
+        },
+        {
+            "filter": "I_PRIME",
+            "exposureModeSelect": "Time & Count",
+            "exposureTimeInput": "60",
+            "numExposuresInput": "3",
+            "countWavelengthInput": "700",
+        },
+    ]
+
+    requirements = GPPObservationViewSet()._build_science_requirements(
+        {"imagingFilters": json.dumps(filters)}, "GMOS_NORTH_IMAGING"
+    )
+
+    dumped = requirements.model_dump(by_alias=True, exclude_none=True)
+    assert dumped["exposureTimeMode"] == {
+        "signalToNoise": {"value": 100.0, "at": {"nanometers": 500.0}}
+    }
+    assert "imaging" in dumped
+
+
+def test_imaging_science_requirements_without_filters_have_no_exposure():
+    """No filters means no exposure of the observation's own."""
+    requirements = GPPObservationViewSet()._build_science_requirements(
+        {"imagingFilters": "[]"}, "GMOS_SOUTH_IMAGING"
+    )
+
+    assert requirements.exposure_time_mode is None
+    assert requirements.imaging is not None

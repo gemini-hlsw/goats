@@ -1205,6 +1205,11 @@ main:has(.status-table) {
   border-top: var(--bs-border-width) solid var(--bs-border-color-translucent);
 }
 
+/* The open filter tab takes the page background instead of Halfmoon's content one. */
+.gpp-filter-tabs {
+  --bs-nav-tabs-link-active-bg: var(--bs-body-bg);
+}
+
 /* Result of sending an observation to GPP: what happened as the modal title, the
    steps in a row with a couple of words each, and under them a card that says why
    and points to the steps it is about. One tone per result: a failed step and its

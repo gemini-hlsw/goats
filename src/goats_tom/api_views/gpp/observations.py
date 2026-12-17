@@ -55,6 +55,7 @@ from goats_tom.serializers.gpp import (
 )
 from goats_tom.serializers.gpp.instruments.gmos.exposure_mode import (
     ExposureModeSerializer,
+    normalize_blank_fields,
 )
 
 from ._credentials import GPPCredentialsMixin
@@ -1016,9 +1017,16 @@ class GPPObservationViewSet(GPPCredentialsMixin, GenericViewSet, mixins.ListMode
             The science requirements, or ``None`` if the form carried none. An imaging
             mode always has them, with the imaging block.
         """
+        # Imaging gives each filter its own exposure, already checked with the
+        # observation; the observation's own is the first filter's.
+        exposure_fields = data
+        if observing_mode.endswith("IMAGING"):
+            filters = json.loads(data.get("imagingFilters") or "[]")
+            exposure_fields = normalize_blank_fields(filters[0]) if filters else {}
+
         exposure_time_mode = None
-        if data.get("exposureModeSelect"):
-            exposure_mode_serializer = ExposureModeSerializer(data=data)
+        if exposure_fields.get("exposureModeSelect"):
+            exposure_mode_serializer = ExposureModeSerializer(data=exposure_fields)
             exposure_mode_serializer.is_valid(raise_exception=True)
             exposure_time_mode = exposure_mode_serializer.to_pydantic()
 

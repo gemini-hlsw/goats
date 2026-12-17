@@ -2,7 +2,7 @@
 Serializer to parse and validate exposure mode from flat form data.
 """
 
-__all__ = ["ExposureModeSerializer"]
+__all__ = ["ExposureModeSerializer", "normalize_blank_fields"]
 
 from typing import Any
 
@@ -10,6 +10,27 @@ from gpp_client.generated.input_types import ExposureTimeModeInput
 from rest_framework import serializers
 
 from goats_tom.serializers.gpp._base_gpp import _BaseGPPSerializer
+
+
+def normalize_blank_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    """
+    Strip strings and turn blank ones into ``None``, as done for form fields.
+
+    Parameters
+    ----------
+    fields : dict[str, Any]
+        The fields of one exposure nested in a JSON value, which the form data
+        normalization does not reach.
+
+    Returns
+    -------
+    dict[str, Any]
+        The normalized fields.
+    """
+    return {
+        key: (value.strip() or None) if isinstance(value, str) else value
+        for key, value in fields.items()
+    }
 
 
 class ExposureModeSerializer(_BaseGPPSerializer):
