@@ -317,5 +317,7 @@ class Lookups {
   static observingModeFpu = {
     GMOS_NORTH_LONG_SLIT: "LongSlit",
     GMOS_SOUTH_LONG_SLIT: "LongSlit",
+    GMOS_NORTH_IMAGING: "Imaging",
+    GMOS_SOUTH_IMAGING: "Imaging",
   };
 }

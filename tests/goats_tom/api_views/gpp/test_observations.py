@@ -22,6 +22,7 @@ from gpp_client.generated.exceptions import (
     GraphQLClientGraphQLError,
     GraphQLClientGraphQLMultiError,
 )
+from gpp_client.generated.input_types import CreateObservationInput
 from gpp_client.generated.set_observation_workflow_state import (
     SetObservationWorkflowStateSetObservationWorkflowState,
 )
@@ -51,6 +52,7 @@ from goats_tom.api_views.gpp.observations import (
     summarize_calibration,
     workflow_report,
 )
+from goats_tom.serializers.gpp import ObservationSerializer
 from goats_tom.tests.factories import GPPLoginFactory, UserFactory
 
 CANNOT_EDIT_IFU = "GOATS cannot edit GMOS North IFU observations yet."
@@ -669,6 +671,74 @@ class TestGPPObservationViewSet:
         assert response.status_code == status.HTTP_201_CREATED
         assert target_props.name == "RAPID test-target"
         assert obs_props.observer_notes == "RAPID\nFollow up"
+
+    @pytest.mark.parametrize(
+        "site, first_filter, second_filter",
+        [
+            ("NORTH", "G_PRIME", "R_PRIME"),
+            ("SOUTH", "G_PRIME", "R_PRIME"),
+        ],
+    )
+    def test_create_and_save_builds_a_gmos_imaging_too(
+        self, mocker, site, first_filter, second_filter
+    ):
+        """A GMOS imaging ToO sends its one exposure to every filter."""
+        mode = f"GMOS_{site}_IMAGING"
+        self._mock_validated_serializers(mocker)
+        # Keep the real observation serializer to build the imaging mode.
+        mocker.patch(
+            "goats_tom.api_views.gpp.observations.ObservationSerializer",
+            new=ObservationSerializer,
+        )
+        mocker.patch(
+            "goats_tom.api_views.gpp.observations.CreateContextSerializer"
+        ).return_value.instrument = mode
+        client = self._mock_create_client(mocker)
+        mocker.patch(
+            "goats_tom.api_views.gpp.observations.CreateObservationInput",
+            new=CreateObservationInput,
+        )
+
+        request = self.factory.post(
+            self.observation_create_and_save_url,
+            {
+                "finderCharts": "{}",
+                "hiddenObservingModeInput": mode,
+                "hiddenImagingFiltersInput": f"{first_filter},{second_filter}",
+                "exposureModeSelect": "Time & Count",
+                "exposureTimeInput": "30",
+                "numExposuresInput": "4",
+                "countWavelengthInput": "500",
+                "elevationRangeSelect": "Air Mass",
+                "airMassMinimumInput": "1.0",
+                "airMassMaximumInput": "2.0",
+                "posAngleConstraintModeSelect": "UNBOUNDED",
+                "scienceBand": "BAND1",
+                "timingWindows": "[]",
+            },
+        )
+        force_authenticate(request, user=self.user_with_login)
+
+        response = self.create_and_save_view(request)
+
+        assert response.status_code == status.HTTP_201_CREATED
+        create_input = client.observation.create.call_args.kwargs["input"]
+        observing_mode = create_input.set_.observing_mode
+        filters = getattr(observing_mode, f"gmos_{site.lower()}_imaging").filters
+        assert [f.filter_ for f in filters] == [first_filter, second_filter]
+        # The one exposure is sent to every filter.
+        for f in filters:
+            assert f.exposure_time_mode.time_and_count.count == 4
+            assert f.exposure_time_mode.time_and_count.time.seconds == 30.0
+            assert f.exposure_time_mode.signal_to_noise is None
+        requirements = create_input.set_.science_requirements
+        assert requirements.spectroscopy is None
+        assert requirements.model_dump(by_alias=True, exclude_none=True)["imaging"] == {
+            "narrowFilters": False,
+            "broadFilters": False,
+            "combinedFilters": False,
+        }
+        assert requirements.exposure_time_mode.time_and_count.count == 4
 
     def test_update_only_does_not_label_the_too_activation(self, mocker):
         """Only new observations are labelled; an update leaves them as they are."""
@@ -2772,3 +2842,12 @@ def test_build_failure_response_of_a_timeout(stage, expected):
     assert response.data["messages"][-1]["message"] == (
         "GPP did not respond in time. Check it before trying again."
     )
+
+
+def test_a_long_slit_mode_gets_no_imaging_science_requirements():
+    """Only imaging modes carry the imaging block."""
+    requirements = GPPObservationViewSet()._build_science_requirements(
+        {"centralWavelengthInput": "500"}, "GMOS_NORTH_LONG_SLIT"
+    )
+
+    assert requirements.imaging is None

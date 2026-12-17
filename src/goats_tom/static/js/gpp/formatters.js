@@ -7,6 +7,20 @@
  */
 
 class Formatters {
+  /** Joins filter names: en space, middle dot, en space. */
+  static FILTER_SEPARATOR = "\u2002\u00b7\u2002";
+
+  /**
+   * The short name of a filter.
+   *
+   * @param {string} filter - The GPP filter value.
+   * @param {Object} [labels] - Display name by filter value.
+   * @returns {string} The label, else the title-cased value.
+   */
+  static filterName(filter, labels) {
+    return labels?.[filter] ?? Formatters.titleCaseFromUnderscore(String(filter));
+  }
+
   /**
    * Replaces all underscores in the string with spaces.
    *

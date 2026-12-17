@@ -358,6 +358,18 @@ function generateGmosImagingFields(site) {
       lookup: Lookups.instrument,
       readOnly: "both",
     },
+    {
+      // The configuration's filters; the one exposure below applies to all.
+      labelText: "Filter",
+      path: `${obsPath}.filters`,
+      id: "imagingFilterNames",
+      readOnly: "both",
+      showIfMode: "too",
+      formatter: (filters) =>
+        (filters ?? [])
+          .map((f) => Formatters.filterName(f?.filter ?? f, Lookups[`gmos${site}Filter`]))
+          .join(Formatters.FILTER_SEPARATOR),
+    },
     POS_ANGLE_FIELD,
     {
       path: `${obsPath}.variant`,
@@ -369,6 +381,8 @@ function generateGmosImagingFields(site) {
       id: "exposureMode",
       handler: "handleExposureMode",
       mode: "imaging",
+      // Short filter names, as the long slit Filter field shows them.
+      labels: Lookups[`gmos${site}Filter`],
       // Editable only when creating a ToO: the exposure mode is then applied to
       // every filter of the approved configuration.
       readOnly: "normal",

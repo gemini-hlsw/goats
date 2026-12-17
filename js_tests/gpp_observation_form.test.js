@@ -297,6 +297,34 @@ test("a configuration's setup is short, as in Explore", () => {
   );
 });
 
+test("an imaging configuration's setup names its filters short", () => {
+  const ProgramObservationsPanel = buildWindow().eval("ProgramObservationsPanel");
+  const configuration = configurationRequest("cr-4", null);
+  configuration.configuration.observingMode = {
+    instrument: "GMOS_SOUTH",
+    mode: "GMOS_SOUTH_IMAGING",
+    gmosSouthImaging: { filters: ["G_PRIME", "R_PRIME_RG610"] },
+  };
+
+  expect(ProgramObservationsPanel.configurationSetup(configuration)).toBe(
+    "GMOS-S Imaging g,r+RG610",
+  );
+});
+
+test("a North imaging configuration's setup names its filters with the North table", () => {
+  const ProgramObservationsPanel = buildWindow().eval("ProgramObservationsPanel");
+  const configuration = configurationRequest("cr-5", null);
+  configuration.configuration.observingMode = {
+    instrument: "GMOS_NORTH",
+    mode: "GMOS_NORTH_IMAGING",
+    gmosNorthImaging: { filters: ["G_PRIME", "I_PRIME"] },
+  };
+
+  expect(ProgramObservationsPanel.configurationSetup(configuration)).toBe(
+    "GMOS-N Imaging g,i",
+  );
+});
+
 test("a configuration is labelled as observations are: its ID, then its target", () => {
   const ProgramObservationsPanel = buildWindow().eval("ProgramObservationsPanel");
   const label = (targets) =>
@@ -448,7 +476,7 @@ const LONG_SLIT_DETAILS = [
 ];
 
 
-test("only GMOS long slit configurations are offered for a ToO, for now", async () => {
+test("only GMOS long slit and imaging configurations are offered for a ToO", async () => {
   const GPPModel = buildWindow().eval("GPPModel");
   const anywhere = region("FULL", "FULL");
   const model = new GPPModel({
@@ -457,8 +485,13 @@ test("only GMOS long slit configurations are offered for a ToO, for now", async 
         matches: [
           configurationRequest("north", anywhere, "GMOS_NORTH_LONG_SLIT"),
           configurationRequest("south", anywhere, "GMOS_SOUTH_LONG_SLIT"),
-          configurationRequest("imaging", anywhere, "GMOS_NORTH_IMAGING"),
+          configurationRequest("imaging-n", anywhere, "GMOS_NORTH_IMAGING"),
+          configurationRequest("imaging-s", anywhere, "GMOS_SOUTH_IMAGING"),
           configurationRequest("f2", anywhere, "FLAMINGOS_2_LONG_SLIT"),
+          configurationRequest("mos-n", anywhere, "GMOS_NORTH_MOS"),
+          configurationRequest("mos-s", anywhere, "GMOS_SOUTH_MOS"),
+          configurationRequest("ifu-n", anywhere, "GMOS_NORTH_IFU"),
+          configurationRequest("ifu-s", anywhere, "GMOS_SOUTH_IFU"),
         ],
       }),
     },
@@ -466,7 +499,55 @@ test("only GMOS long slit configurations are offered for a ToO, for now", async 
 
   await model.fetchTooConfigurations("p-1");
 
-  expect(model.tooConfigurationsList.map((c) => c.id)).toEqual(["north", "south"]);
+  expect(model.tooConfigurationsList.map((c) => c.id)).toEqual([
+    "north",
+    "south",
+    "imaging-n",
+    "imaging-s",
+  ]);
+});
+
+/** An approved GMOS imaging configuration over the whole sky. */
+function imagingConfiguration(site = "North") {
+  const upper = site.toUpperCase();
+  const configuration = configurationRequest(
+    "cr-2",
+    region("FULL", "FULL"),
+    `GMOS_${upper}_IMAGING`,
+  );
+  configuration.configuration.observingMode = {
+    instrument: `GMOS_${upper}`,
+    mode: `GMOS_${upper}_IMAGING`,
+    [`gmos${site}Imaging`]: { filters: ["G_PRIME", "R_PRIME"] },
+  };
+  return configuration;
+}
+
+/** A new imaging ToO form, as the configuration opens it. */
+async function newImagingToO(site = "North") {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => ENUMS } });
+  await model.fetchEnums();
+  const { observation, fieldOptions } = model.buildConfigurationObservation(
+    imagingConfiguration(site),
+    { spectroscopy: [], imaging: [] },
+  );
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    mode: "too",
+    fieldOptions: { ...model.enumFieldOptions(), ...fieldOptions },
+  });
+  return { window, form };
+}
+
+test("an imaging configuration opens a ToO form with its filters and nothing to choose", async () => {
+  const { form } = await newImagingToO();
+
+  const data = form.getData();
+  expect(data.get("hiddenObservingModeInput")).toBe("GMOS_NORTH_IMAGING");
+  expect(data.get("hiddenImagingFiltersInput")).toBe("G_PRIME,R_PRIME");
+  expect(form.missingChoices).toEqual([]);
 });
 
 test("a program picked while another's observations are on their way lists its own alone", async () => {
@@ -2359,4 +2440,52 @@ test("an observation picked while a ToO configuration's options are on their way
 
   // Create stays off, as the panel left it on picking the observation.
   expect(shown()).toEqual(["disableTooButtons", "updateNormalObservation"]);
+});
+
+test("a new imaging ToO shows its filters read-only and one exposure for all", async () => {
+  const { window, form } = await newImagingToO();
+
+  const display = window.document.getElementById("imagingFilterNamesInput");
+  expect(display.value).toBe("g\u2002\u00b7\u2002r");
+  expect(display.disabled).toBe(true);
+  expect(display.closest("div").querySelector("label").textContent).toBe("Filter");
+  expect(window.document.getElementById("filter-selector")).toBeNull();
+  expect(window.document.getElementById("exposure-content")).not.toBeNull();
+  const data = form.getData();
+  expect(data.get("hiddenImagingFiltersInput")).toBe("G_PRIME,R_PRIME");
+  expect(data.has("imagingFilterNamesInput")).toBe(false);
+  expect(data.has("exposureModeSelect")).toBe(true);
+  ["exposureTimeInput", "numExposuresInput", "countWavelengthInput"].forEach((name) =>
+    expect(
+      window.document.querySelector(`[name="${name}"]`).getAttribute("aria-required"),
+    ).toBe("true"),
+  );
+});
+
+test("an existing South imaging observation's filter selector names the filters short", async () => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const observation = observationIn("GMOS_SOUTH_IMAGING", {
+    instrument: "GMOS_SOUTH",
+    observingMode: {
+      mode: "GMOS_SOUTH_IMAGING",
+      gmosSouthImaging: {
+        filters: [
+          {
+            filter: "U_PRIME",
+            exposureTimeMode: { signalToNoise: { value: 100, at: { nanometers: 500 } } },
+          },
+        ],
+      },
+    },
+  });
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    mode: "normal",
+    fieldOptions: await enumFieldOptions(window),
+  });
+
+  const options = window.document.getElementById("filter-selector").options;
+  expect([...options].map((o) => o.textContent)).toEqual(["u"]);
+  expect(window.document.getElementById("imagingFilterNamesInput")).toBeNull();
 });

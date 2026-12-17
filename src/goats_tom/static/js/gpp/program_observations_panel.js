@@ -180,7 +180,7 @@ class ProgramObservationsPanel {
   }
   /**
    * The setup an approved configuration request approves, short as Explore
-   * shows it: instrument, focal plane and grating.
+   * shows it: instrument, focal plane, and the grating or the filters.
    * @param {!Object} configuration - Configuration request object.
    * @returns {string}
    */
@@ -188,10 +188,14 @@ class ProgramObservationsPanel {
     const mode = configuration?.configuration?.observingMode ?? {};
     // A grating goes by the name before its part number: R400_G5310 is the R400.
     const grating = mode.gmosNorthLongSlit?.grating ?? mode.gmosSouthLongSlit?.grating;
+    const filters = mode.gmosNorthImaging?.filters ?? mode.gmosSouthImaging?.filters;
+    const filterNames = mode.gmosNorthImaging ? Lookups.gmosNorthFilter : Lookups.gmosSouthFilter;
     return [
       Lookups.instrumentShortName[mode.instrument] ?? mode.instrument,
       Lookups.observingModeFpu[mode.mode],
-      grating?.split("_")[0],
+      grating
+        ? grating.split("_")[0]
+        : (filters ?? []).map((f) => Formatters.filterName(f, filterNames)).join(","),
     ]
       .filter(Boolean)
       .join(" ");

@@ -24,6 +24,7 @@ from gpp_client.generated.enums import (
 from gpp_client.generated.exceptions import GraphQLClientGraphQLMultiError
 from gpp_client.generated.input_types import (
     CreateObservationInput,
+    ImagingScienceRequirementsInput,
     ScienceRequirementsInput,
     SpectroscopyScienceRequirementsInput,
     TargetEnvironmentInput,
@@ -1012,7 +1013,8 @@ class GPPObservationViewSet(GPPCredentialsMixin, GenericViewSet, mixins.ListMode
         Returns
         -------
         ScienceRequirementsInput | None
-            The science requirements, or ``None`` if the form carried none.
+            The science requirements, or ``None`` if the form carried none. An imaging
+            mode always has them, with the imaging block.
         """
         exposure_time_mode = None
         if data.get("exposureModeSelect"):
@@ -1027,12 +1029,20 @@ class GPPObservationViewSet(GPPCredentialsMixin, GenericViewSet, mixins.ListMode
                 wavelength=WavelengthInput(nanometers=float(central_wavelength))
             )
 
-        if exposure_time_mode is None and spectroscopy is None:
+        imaging = None
+        if observing_mode.endswith("IMAGING"):
+            # GPP derives the science mode from these fields; Explore sets them too.
+            imaging = ImagingScienceRequirementsInput(
+                narrow_filters=False, broad_filters=False, combined_filters=False
+            )
+
+        if exposure_time_mode is None and spectroscopy is None and imaging is None:
             return None
 
         return ScienceRequirementsInput(
             exposure_time_mode=exposure_time_mode,
             spectroscopy=spectroscopy,
+            imaging=imaging,
         )
 
     def _normalize_form_data(self, request: Request) -> dict[str, Any]:
