@@ -1,0 +1,1 @@
+Added GMOS imaging to the approved ToO configurations that new ToO observations can be created from, with one exposure for all its filters
