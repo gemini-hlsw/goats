@@ -7,6 +7,8 @@ class ExposureModeEditor {
   #container;
   #readOnly;
   #idPrefix;
+  #filterLabels;
+  #filterSelector;
   #mode; // "imaging" or "longSlit"
   #exposures; // Array of {filter, select, inputs} for imaging, or single object for longSlit
 
@@ -18,10 +20,12 @@ class ExposureModeEditor {
    * @param {Array|Object} [options.data=null] - Initial data (array for imaging, object for longSlit).
    * @param {boolean} [options.readOnly=false] - Whether the fields should be read-only.
    * @param {string} [options.idPrefix="exposure"] - ID prefix for elements.
+   * @param {Object} [options.filterLabels={}] - Display name by GPP filter value.
+   * @param {boolean} [options.filterSelector=true] - Whether to offer the filter selector.
    */
   constructor(
     parentElement,
-    { mode = "imaging", data = null, readOnly = false, idPrefix = "exposure" } = {}
+    { mode = "imaging", data = null, readOnly = false, idPrefix = "exposure", filterLabels = {}, filterSelector = true } = {}
   ) {
     if (!(parentElement instanceof HTMLElement)) {
       throw new Error(
@@ -31,6 +35,8 @@ class ExposureModeEditor {
 
     this.#readOnly = readOnly;
     this.#idPrefix = idPrefix;
+    this.#filterLabels = filterLabels ?? {};
+    this.#filterSelector = filterSelector;
     this.#mode = mode.toLowerCase();
     this.#container = Utils.createElement("div", ["d-flex", "flex-column"]);
     parentElement.appendChild(this.#container);
@@ -81,17 +87,13 @@ class ExposureModeEditor {
       data = { exposureTimeMode: {} };
     }
 
-    // Detectar si data es directamente exposureTimeMode o si está anidado
     let exposureTimeMode;
-    
+
     if (data.exposureTimeMode !== undefined) {
-      // Estructura: { exposureTimeMode: { signalToNoise, timeAndCount } }
       exposureTimeMode = data.exposureTimeMode;
     } else if (data.signalToNoise !== undefined || data.timeAndCount !== undefined) {
-      // Estructura directa: { signalToNoise, timeAndCount }
       exposureTimeMode = data;
     } else {
-      // Estructura desconocida, asumir vacío
       exposureTimeMode = {};
     }
 
@@ -128,31 +130,34 @@ class ExposureModeEditor {
   #renderImaging() {
     if (this.#exposures.length === 0) return;
 
-    // Filter selector
-    const filterRow = Utils.createElement("div", ["row", "g-3", "mb-3"]);
-    const filterCol = Utils.createElement("div", "col-md-6");
-    const filterLabel = this.#createLabel("Select Filter", "filter-selector");
-    
-    const filterSelect = Utils.createElement("select", "form-select");
-    // No name: this only navigates between filters, it is not part of the payload.
-    filterSelect.id = "filter-selector";
+    if (this.#filterSelector) {
+      // Filter selector
+      const filterRow = Utils.createElement("div", ["row", "g-3", "mb-3"]);
+      const filterCol = Utils.createElement("div", "col-md-6");
+      const filterLabel = this.#createLabel("Select Filter", "filter-selector");
 
-    this.#exposures.forEach((exposure, index) => {
-      const opt = Utils.createElement("option");
-      opt.value = index;
-      opt.textContent = exposure.filter || `Filter ${index + 1}`;
-      filterSelect.append(opt);
-    });
-    
-    // Deshabilitar solo si readOnly AND no es imaging mode
-    filterSelect.disabled = this.#readOnly && this.#mode !== "imaging";
-    filterSelect.addEventListener("change", (e) => {
-      this.#displayExposure(parseInt(e.target.value));
-    });
-    
-    filterCol.append(filterLabel, filterSelect);
-    filterRow.append(filterCol);
-    this.#container.append(filterRow);
+      const filterSelect = Utils.createElement("select", "form-select");
+      // No name: this only navigates between filters, it is not part of the payload.
+      filterSelect.id = "filter-selector";
+
+      this.#exposures.forEach((exposure, index) => {
+        const opt = Utils.createElement("option");
+        opt.value = index;
+        opt.textContent = exposure.filter
+          ? Formatters.filterName(exposure.filter, this.#filterLabels)
+          : `Filter ${index + 1}`;
+        filterSelect.append(opt);
+      });
+
+      filterSelect.disabled = this.#readOnly && this.#mode !== "imaging";
+      filterSelect.addEventListener("change", (e) => {
+        this.#displayExposure(parseInt(e.target.value));
+      });
+
+      filterCol.append(filterLabel, filterSelect);
+      filterRow.append(filterCol);
+      this.#container.append(filterRow);
+    }
 
     // Content container for current exposure
     const contentContainer = Utils.createElement("div");
@@ -264,11 +269,9 @@ class ExposureModeEditor {
   #buildInputs(idPrefix, exposureTimeMode) {
     const inputs = {};
 
-    // Extraer valores de Signal / Noise
     const snValue = exposureTimeMode?.signalToNoise?.value ?? "";
     const snWavelength = exposureTimeMode?.signalToNoise?.at?.nanometers ?? "";
 
-    // Extraer valores de Time & Count
     const timeSeconds = exposureTimeMode?.timeAndCount?.time?.seconds ?? "";
     const count = exposureTimeMode?.timeAndCount?.count ?? "";
     const tcWavelength = exposureTimeMode?.timeAndCount?.at?.nanometers ?? "";

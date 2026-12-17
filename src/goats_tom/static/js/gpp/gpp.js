@@ -271,8 +271,13 @@ class GPPModel {
     }
   }
 
-  /** The observing modes GOATS creates ToO observations in, for now. */
-  static #tooModes = new Set(["GMOS_NORTH_LONG_SLIT", "GMOS_SOUTH_LONG_SLIT"]);
+  /** The observing modes GOATS creates ToO observations in. */
+  static #tooModes = new Set([
+    "GMOS_NORTH_LONG_SLIT",
+    "GMOS_SOUTH_LONG_SLIT",
+    "GMOS_NORTH_IMAGING",
+    "GMOS_SOUTH_IMAGING",
+  ]);
 
   /**
    * Fetch the approved configuration requests of a program and cache those

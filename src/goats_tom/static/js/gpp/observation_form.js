@@ -83,6 +83,9 @@ class ObservationForm {
         new ExposureModeEditor(div, {
           data: raw ?? {},
           mode: meta.mode,
+          filterLabels: meta.labels,
+          // A new ToO has one exposure for every filter, so nothing to select.
+          filterSelector: this.#mode !== "too",
           // `meta.readOnly` names the mode it applies to, like any other field.
           readOnly: this.#readOnly || this.#appliesToMode(meta.readOnly),
         });
