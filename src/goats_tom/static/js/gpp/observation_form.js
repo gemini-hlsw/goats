@@ -23,6 +23,10 @@ class ObservationForm {
   #brightnessesEditor = null;
   /** The brightnesses as the form opened with them, to send them only once changed. */
   #brightnessesRead = null;
+  /** An imaging observation's exposure editor, one exposure per filter when asked. */
+  #imagingExposureEditor = null;
+  /** Its exposures as the form opened with them, to send them only once changed. */
+  #imagingExposuresRead = null;
 
   /** ToO activations GPP runs uninterrupted, fixing the scheduling mode. */
   static #UNINTERRUPTIBLE_ACTIVATIONS = ["RAPID", "INTERRUPTING"];
@@ -80,15 +84,17 @@ class ObservationForm {
       },
       handleExposureMode: (meta, raw) => {
         const div = Utils.createElement("div", "mt-3");
-        new ExposureModeEditor(div, {
+        const editor = new ExposureModeEditor(div, {
           data: raw ?? {},
           mode: meta.mode,
           filterLabels: meta.labels,
-          // A new ToO has one exposure for every filter, so nothing to select.
-          filterSelector: this.#mode !== "too",
           // `meta.readOnly` names the mode it applies to, like any other field.
           readOnly: this.#readOnly || this.#appliesToMode(meta.readOnly),
         });
+        if (meta.mode === "imaging") {
+          this.#imagingExposureEditor = editor;
+          this.#imagingExposuresRead = JSON.stringify(editor.getFilterFields());
+        }
         return [div];
       },
       handleElevationRange: (meta, raw) => {
@@ -239,6 +245,7 @@ class ObservationForm {
    */
   checkRequired() {
     if (!this.#form) return [];
+    this.#imagingExposureEditor?.showIncompleteFilter();
     const missing = Utils.checkRequired(this.#form);
     // A select drawn with Tom Select shows its outline on what is drawn.
     this.#form.querySelectorAll("select").forEach((select) =>
@@ -884,6 +891,8 @@ class ObservationForm {
     this.#missingChoices = [];
     this.#brightnessesEditor = null;
     this.#brightnessesRead = null;
+    this.#imagingExposureEditor = null;
+    this.#imagingExposuresRead = null;
   }
 
   /**
@@ -1465,6 +1474,16 @@ class ObservationForm {
         ObservationForm.#numbers(dithers.dataset.read).join()
     ) {
       formData.delete("wavelengthDithersInput");
+    }
+
+    // Imaging: each filter with its effective exposure, together as JSON. An
+    // existing observation sends them only once changed, so GPP keeps them
+    // otherwise; a new one always does, as they make its filters.
+    if (this.#imagingExposureEditor) {
+      const exposures = JSON.stringify(this.#imagingExposureEditor.getFilterFields());
+      if (this.#mode === "too" || exposures !== this.#imagingExposuresRead) {
+        formData.append("imagingFilters", exposures);
+      }
     }
 
     // Long slit spatial offsets: a list per offset mode, sent the same way.

@@ -341,17 +341,6 @@ function generateGmosImagingFields(site) {
 
   return [
     {
-      // The filters the approved configuration fixed, as a comma separated
-      // list: the exposure mode editor only carries the one on screen.
-      path: `${obsPath}.filters`,
-      element: "input",
-      type: "hidden",
-      id: "hiddenImagingFilters",
-      showIfMode: "too",
-      formatter: (filters) =>
-        (filters ?? []).map((f) => f?.filter ?? f).join(","),
-    },
-    {
       labelText: "Instrument",
       path: "instrument",
       id: "instrument",
@@ -359,12 +348,11 @@ function generateGmosImagingFields(site) {
       readOnly: "both",
     },
     {
-      // The configuration's filters; the one exposure below applies to all.
+      // Pairs with the instrument; the exposure editor's tabs name them again.
       labelText: "Filter",
       path: `${obsPath}.filters`,
       id: "imagingFilterNames",
       readOnly: "both",
-      showIfMode: "too",
       formatter: (filters) =>
         (filters ?? [])
           .map((f) => Formatters.filterName(f?.filter ?? f, Lookups[`gmos${site}Filter`]))
@@ -383,9 +371,6 @@ function generateGmosImagingFields(site) {
       mode: "imaging",
       // Short filter names, as the long slit Filter field shows them.
       labels: Lookups[`gmos${site}Filter`],
-      // Editable only when creating a ToO: the exposure mode is then applied to
-      // every filter of the approved configuration.
-      readOnly: "normal",
     },
     {
       labelText: "Binning",

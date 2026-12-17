@@ -523,30 +523,15 @@ function imagingConfiguration(site = "North") {
   return configuration;
 }
 
-/** A new imaging ToO form, as the configuration opens it. */
-async function newImagingToO(site = "North") {
-  const window = buildWindow();
-  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
-  const model = new (window.eval("GPPModel"))({ api: { get: async () => ENUMS } });
-  await model.fetchEnums();
-  const { observation, fieldOptions } = model.buildConfigurationObservation(
-    imagingConfiguration(site),
-    { spectroscopy: [], imaging: [] },
-  );
-  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
-    observation,
-    mode: "too",
-    fieldOptions: { ...model.enumFieldOptions(), ...fieldOptions },
-  });
-  return { window, form };
-}
-
 test("an imaging configuration opens a ToO form with its filters and nothing to choose", async () => {
   const { form } = await newImagingToO();
 
   const data = form.getData();
   expect(data.get("hiddenObservingModeInput")).toBe("GMOS_NORTH_IMAGING");
-  expect(data.get("hiddenImagingFiltersInput")).toBe("G_PRIME,R_PRIME");
+  expect(JSON.parse(data.get("imagingFilters")).map((f) => f.filter)).toEqual([
+    "G_PRIME",
+    "R_PRIME",
+  ]);
   expect(form.missingChoices).toEqual([]);
 });
 
@@ -2442,50 +2427,249 @@ test("an observation picked while a ToO configuration's options are on their way
   expect(shown()).toEqual(["disableTooButtons", "updateNormalObservation"]);
 });
 
-test("a new imaging ToO shows its filters read-only and one exposure for all", async () => {
-  const { window, form } = await newImagingToO();
-
-  const display = window.document.getElementById("imagingFilterNamesInput");
-  expect(display.value).toBe("g\u2002\u00b7\u2002r");
-  expect(display.disabled).toBe(true);
-  expect(display.closest("div").querySelector("label").textContent).toBe("Filter");
-  expect(window.document.getElementById("filter-selector")).toBeNull();
-  expect(window.document.getElementById("exposure-content")).not.toBeNull();
-  const data = form.getData();
-  expect(data.get("hiddenImagingFiltersInput")).toBe("G_PRIME,R_PRIME");
-  expect(data.has("imagingFilterNamesInput")).toBe(false);
-  expect(data.has("exposureModeSelect")).toBe(true);
-  ["exposureTimeInput", "numExposuresInput", "countWavelengthInput"].forEach((name) =>
-    expect(
-      window.document.querySelector(`[name="${name}"]`).getAttribute("aria-required"),
-    ).toBe("true"),
-  );
+const SN = (value, nm = 500) => ({ signalToNoise: { value, at: { nanometers: nm } } });
+const TC = (seconds, count, nm = 600) => ({
+  timeAndCount: { time: { seconds }, count, at: { nanometers: nm } },
 });
 
-test("an existing South imaging observation's filter selector names the filters short", async () => {
+/** A new imaging ToO form of `site`, as the configuration opens it. */
+async function newImagingToO(site = "North") {
   const window = buildWindow();
   window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
-  const observation = observationIn("GMOS_SOUTH_IMAGING", {
-    instrument: "GMOS_SOUTH",
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => ENUMS } });
+  await model.fetchEnums();
+  const { observation, fieldOptions } = model.buildConfigurationObservation(
+    imagingConfiguration(site),
+    { spectroscopy: [], imaging: [] },
+  );
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    mode: "too",
+    fieldOptions: { ...model.enumFieldOptions(), ...fieldOptions },
+  });
+  return { window, form };
+}
+
+/** An existing imaging observation whose filters carry `exposures`. */
+async function existingImaging(exposures, { site = "North", readOnly = false } = {}) {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const filters = ["G_PRIME", "R_PRIME_RG610", "I_PRIME"];
+  const observation = observationIn(`GMOS_${site.toUpperCase()}_IMAGING`, {
+    instrument: `GMOS_${site.toUpperCase()}`,
     observingMode: {
-      mode: "GMOS_SOUTH_IMAGING",
-      gmosSouthImaging: {
-        filters: [
-          {
-            filter: "U_PRIME",
-            exposureTimeMode: { signalToNoise: { value: 100, at: { nanometers: 500 } } },
-          },
-        ],
+      mode: `GMOS_${site.toUpperCase()}_IMAGING`,
+      [`gmos${site}Imaging`]: {
+        filters: exposures.map((exposureTimeMode, i) => ({
+          filter: site === "South" && i === 0 ? "U_PRIME" : filters[i],
+          exposureTimeMode,
+        })),
       },
     },
   });
-  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+  const form = new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
     observation,
     mode: "normal",
+    readOnly,
     fieldOptions: await enumFieldOptions(window),
   });
+  return { window, form };
+}
 
-  const options = window.document.getElementById("filter-selector").options;
-  expect([...options].map((o) => o.textContent)).toEqual(["u"]);
-  expect(window.document.getElementById("imagingFilterNamesInput")).toBeNull();
+const imagingFilters = (form) => {
+  const raw = form.getData().get("imagingFilters");
+  return raw === null ? null : JSON.parse(raw);
+};
+const panelOf = (window, key) =>
+  window.document.querySelector(`[data-exposure="${key}"]`);
+const fieldOf = (panel, name) => panel.querySelector(`[data-field="${name}"]`);
+const tabsOf = (window) =>
+  [...window.document.querySelectorAll(".nav-tabs .nav-link")].filter(
+    (tab) => !tab.closest(".d-none"),
+  );
+const boxOf = (window) => window.document.getElementById("exposure-different");
+const visible = (el) => !el.closest(".d-none");
+const toggle = (box, checked) => {
+  box.checked = checked;
+  box.dispatchEvent(new box.ownerDocument.defaultView.Event("change", { bubbles: true }));
+};
+
+test.each(["North", "South"])(
+  "a new %s imaging ToO shows its filters by name, one exposure for all, and sends it for each",
+  async (site) => {
+    const { window, form } = await newImagingToO(site);
+
+    const names = window.document.getElementById("imagingFilterNamesInput");
+    expect(names.value).toBe("g\u2002\u00b7\u2002r");
+    expect(names.disabled).toBe(true);
+    expect(form.getData().has("imagingFilterNamesInput")).toBe(false);
+    // One tab names them all while they share the exposure.
+    expect(tabsOf(window).map((t) => t.textContent)).toEqual(["g\u2002\u00b7\u2002r"]);
+    expect(tabsOf(window)[0].classList.contains("active")).toBe(true);
+    expect(window.document.getElementById("filter-selector")).toBeNull();
+    expect(boxOf(window).checked).toBe(false);
+    expect(boxOf(window).labels[0].textContent).toBe("Different exposure per filter");
+    expect(boxOf(window).hasAttribute("name")).toBe(false);
+
+    change(fieldOf(panelOf(window, "general"), "exposureTimeInput"), "30");
+    change(fieldOf(panelOf(window, "general"), "numExposuresInput"), "4");
+    change(fieldOf(panelOf(window, "general"), "countWavelengthInput"), "650");
+
+    const data = form.getData();
+    ["exposureModeSelect", "snInput", "exposureTimeInput", "numExposuresInput"].forEach((name) =>
+      expect(data.has(name)).toBe(false),
+    );
+    const sent = imagingFilters(form);
+    expect(sent.map((f) => f.filter)).toHaveLength(2);
+    expect(sent[0]).toMatchObject({
+      exposureModeSelect: "Time & Count",
+      exposureTimeInput: "30",
+      numExposuresInput: "4",
+      countWavelengthInput: "650",
+    });
+    expect(sent[1]).toEqual({ ...sent[0], filter: sent[1].filter });
+  },
+);
+
+test("checking the box gives each filter a tab seeded from the general exposure, each sent as it is", async () => {
+  const { window, form } = await newImagingToO();
+  const general = panelOf(window, "general");
+  change(fieldOf(general, "exposureTimeInput"), "30");
+  change(fieldOf(general, "numExposuresInput"), "4");
+  change(fieldOf(general, "countWavelengthInput"), "650");
+
+  toggle(boxOf(window), true);
+
+  expect(tabsOf(window).map((t) => t.textContent)).toEqual(["g", "r"]);
+  expect(tabsOf(window).map((t) => t.classList.contains("active"))).toEqual([true, false]);
+  expect(visible(general)).toBe(false);
+  expect(visible(panelOf(window, "0"))).toBe(true);
+  expect(visible(panelOf(window, "1"))).toBe(false);
+  expect(fieldOf(panelOf(window, "0"), "exposureTimeInput").value).toBe("30");
+
+  // The second filter takes its own mode; the first keeps the general values.
+  tabsOf(window)[1].click();
+  expect(visible(panelOf(window, "1"))).toBe(true);
+  expect(visible(panelOf(window, "0"))).toBe(false);
+  change(fieldOf(panelOf(window, "1"), "exposureModeSelect"), "Signal / Noise");
+  change(fieldOf(panelOf(window, "1"), "snInput"), "80");
+  change(fieldOf(panelOf(window, "1"), "snWavelengthInput"), "510");
+
+  const sent = imagingFilters(form);
+  expect(sent[0]).toMatchObject({ exposureModeSelect: "Time & Count", exposureTimeInput: "30" });
+  expect(sent[1]).toMatchObject({
+    exposureModeSelect: "Signal / Noise",
+    snInput: "80",
+    snWavelengthInput: "510",
+  });
+});
+
+test("unchecking keeps the edited values, sends the general for all, and re-checking restores the edited filter", async () => {
+  const { window, form } = await newImagingToO("South");
+  const general = panelOf(window, "general");
+  change(fieldOf(general, "exposureTimeInput"), "30");
+  change(fieldOf(general, "numExposuresInput"), "4");
+  change(fieldOf(general, "countWavelengthInput"), "650");
+  toggle(boxOf(window), true);
+  tabsOf(window)[0].click();
+  change(fieldOf(panelOf(window, "0"), "exposureTimeInput"), "99");
+
+  toggle(boxOf(window), false);
+
+  expect(visible(general)).toBe(true);
+  expect(visible(panelOf(window, "0"))).toBe(false);
+  expect(imagingFilters(form).map((f) => f.exposureTimeInput)).toEqual(["30", "30"]);
+
+  // The general changes; the edited filter keeps its own, the untouched follows.
+  change(fieldOf(general, "exposureTimeInput"), "45");
+  toggle(boxOf(window), true);
+  expect(fieldOf(panelOf(window, "0"), "exposureTimeInput").value).toBe("99");
+  expect(fieldOf(panelOf(window, "1"), "exposureTimeInput").value).toBe("45");
+  expect(imagingFilters(form).map((f) => f.exposureTimeInput)).toEqual(["99", "45"]);
+});
+
+test("a single filter has no checkbox and one tab with its name, and its exposure is the general one", async () => {
+  const { window, form } = await existingImaging([SN(100)], { site: "South" });
+
+  expect(window.document.getElementById("imagingFilterNamesInput").value).toBe("u");
+  expect(boxOf(window)).toBeNull();
+  expect(tabsOf(window).map((t) => t.textContent)).toEqual(["u"]);
+  expect(window.document.getElementById("filter-selector")).toBeNull();
+  expect(visible(panelOf(window, "general"))).toBe(true);
+  expect(fieldOf(panelOf(window, "general"), "snInput").value).toBe("100");
+  expect(imagingFilters(form)).toBeNull();
+  expect(window.document.querySelectorAll("[data-exposure]")).toHaveLength(2);
+});
+
+test.each(["North", "South"])(
+  "an existing %s imaging observation whose filters share one exposure opens unchecked and sends it only once changed",
+  async (site) => {
+    const { window, form } = await existingImaging([TC(60, 3), TC(60, 3)], { site });
+
+    expect(boxOf(window).checked).toBe(false);
+    expect(boxOf(window).disabled).toBe(false);
+    expect(fieldOf(panelOf(window, "general"), "exposureTimeInput").disabled).toBe(false);
+    expect(imagingFilters(form)).toBeNull();
+
+    change(fieldOf(panelOf(window, "general"), "numExposuresInput"), "5");
+
+    const sent = imagingFilters(form);
+    expect(sent).toHaveLength(2);
+    expect(sent.map((f) => f.numExposuresInput)).toEqual(["5", "5"]);
+    expect(sent.map((f) => f.exposureTimeInput)).toEqual(["60", "60"]);
+  },
+);
+
+test("an existing observation whose filters differ opens checked with each tab's own values", async () => {
+  const { window, form } = await existingImaging([TC(60, 3), SN(100), TC(10, 2)]);
+
+  expect(boxOf(window).checked).toBe(true);
+  expect(tabsOf(window).map((t) => t.textContent)).toEqual(["g", "r+RG610", "i"]);
+  expect(fieldOf(panelOf(window, "0"), "exposureTimeInput").value).toBe("60");
+  expect(fieldOf(panelOf(window, "1"), "exposureModeSelect").value).toBe("Signal / Noise");
+  expect(fieldOf(panelOf(window, "1"), "snInput").value).toBe("100");
+  expect(fieldOf(panelOf(window, "2"), "numExposuresInput").value).toBe("2");
+  expect(imagingFilters(form)).toBeNull();
+
+  // Saving unchecked gives every filter the general.
+  toggle(boxOf(window), false);
+  const sent = imagingFilters(form);
+  expect(sent).toHaveLength(3);
+  expect(new Set(sent.map((f) => JSON.stringify({ ...f, filter: "" }))).size).toBe(1);
+  expect(sent[0]).toMatchObject({ exposureModeSelect: "Time & Count", exposureTimeInput: "60" });
+
+  toggle(boxOf(window), true);
+  expect(fieldOf(panelOf(window, "1"), "snInput").value).toBe("100");
+});
+
+test("a locked imaging observation disables the checkbox and its fields, but its tabs still switch", async () => {
+  const { window } = await existingImaging([TC(60, 3), SN(100)], { readOnly: true });
+
+  expect(boxOf(window).checked).toBe(true);
+  expect(boxOf(window).disabled).toBe(true);
+  window.document.querySelectorAll("[data-exposure] select, [data-exposure] input").forEach((c) =>
+    expect(c.disabled).toBe(true),
+  );
+  tabsOf(window)[1].click();
+  expect(visible(panelOf(window, "1"))).toBe(true);
+  expect(visible(panelOf(window, "0"))).toBe(false);
+  expect(fieldOf(panelOf(window, "1"), "snInput").value).toBe("100");
+});
+
+test("an incomplete filter on a hidden tab is brought on screen when the form is checked", async () => {
+  const { window, form } = await newImagingToO();
+  const general = panelOf(window, "general");
+  change(fieldOf(general, "exposureTimeInput"), "30");
+  change(fieldOf(general, "numExposuresInput"), "4");
+  change(fieldOf(general, "countWavelengthInput"), "650");
+  toggle(boxOf(window), true);
+  change(fieldOf(panelOf(window, "1"), "exposureTimeInput"), "");
+  expect(visible(panelOf(window, "0"))).toBe(true);
+
+  const missing = form.checkRequired();
+
+  expect(missing).toContain("Exposure Time");
+  expect(visible(panelOf(window, "1"))).toBe(true);
+  expect(visible(panelOf(window, "0"))).toBe(false);
+  expect(tabsOf(window)[1].classList.contains("active")).toBe(true);
 });

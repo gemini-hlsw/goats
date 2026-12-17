@@ -1,0 +1,1 @@
+Made the exposures of GMOS imaging observations editable, with one exposure for all filters or one per filter
