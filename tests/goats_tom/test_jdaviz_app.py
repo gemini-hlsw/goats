@@ -9,23 +9,35 @@ tests.
 
 import ast
 import types
+import warnings
 from pathlib import Path
 
 import astropy.units as u
+import gwcs
 import numpy as np
 import pytest
+from astrodata.fits import wcs_to_asdftablehdu
 from astropy.io import fits
+from astropy.modeling import models
 from astropy.nddata import StdDevUncertainty
 from astropy.wcs import WCS
+from django.db import connections
+from gwcs import coordinate_frames as cf
+from jdaviz.core.events import SnackbarMessage
+from jdaviz.utils import COMMENTCARD_KEY, PRIHDR_KEY
 from specutils import Spectrum
 
 from goats_tom import jdaviz_app
 from goats_tom.jdaviz_app import (
+    AIR_WAVELENGTH_MESSAGE,
+    APERTURE_META_KEY,
     FORMAT_1D,
     FORMAT_2D,
+    QUALITY_EXTENSION,
     SCIENCE_EXTENSION,
     SPECTRAL_DISPLAY_UNIT,
     UNSUPPORTED_MESSAGE,
+    VARIANCE_EXTENSION,
     _build_specviz,
     _call_off_event_loop,
     _dragons_hdu_to_spectrum,
@@ -36,6 +48,7 @@ from goats_tom.jdaviz_app import (
     _widget,
     _with_display_spectral_axis,
 )
+from goats_tom.tests.factories import DataProductFactory
 
 
 def _spectrum(ndim):
@@ -55,6 +68,64 @@ def _linear_wcs_header(data, ctype="WAVE", bunit="count"):
     if bunit is not None:
         header["BUNIT"] = bunit
     return header
+
+
+def _chebyshev_wcs_hdu(extver=1):
+    """``WCS`` table HDU with a non-linear pixel -> wavelength (nm) gWCS."""
+    model = models.Chebyshev1D(2, c0=500.0, c1=50.0, c2=5.0, domain=[0, 9])
+    pixels = cf.CoordinateFrame(1, "SPATIAL", (0,), unit=(u.pix,), name="pixels")
+    world = cf.SpectralFrame(unit=(u.nm,), name="world", axes_names=("WAVE",))
+    return wcs_to_asdftablehdu(
+        gwcs.WCS([(pixels, model), (world, None)]), extver=extver
+    ), model
+
+
+APERTURE_COEFFS = (30.0, 3.0, -1.0)
+APERTURE_DOMAIN = (0.0, 199.0)
+
+
+def _aperture_hdu(
+    extver=1, columns=("number", "c0", "c1", "c2", "aper_lower", "aper_upper")
+):
+    """``APERTURE`` table with a single quadratic Chebyshev aperture (-4 / +4 px)."""
+    values = {
+        "number": [1],
+        "c0": [APERTURE_COEFFS[0]],
+        "c1": [APERTURE_COEFFS[1]],
+        "c2": [APERTURE_COEFFS[2]],
+        "aper_lower": [-4.0],
+        "aper_upper": [4.0],
+    }
+    hdu = fits.BinTableHDU.from_columns(
+        [fits.Column(name=name, format="D", array=values[name]) for name in columns],
+        name="APERTURE",
+    )
+    hdu.ver = extver
+    hdu.header["MODEL"] = "Chebyshev1D"
+    hdu.header["DOMAIN_START"] = APERTURE_DOMAIN[0]
+    hdu.header["DOMAIN_END"] = APERTURE_DOMAIN[1]
+    return hdu
+
+
+def _ridge_image(shape=(60, 200)):
+    """Bright Gaussian ridge along the aperture trace plus a fainter one at row 50."""
+    trace = models.Chebyshev1D(2, domain=APERTURE_DOMAIN, c0=30.0, c1=3.0, c2=-1.0)
+    columns = np.arange(shape[1])
+    rows = np.arange(shape[0])[:, None]
+    image = 100 * np.exp(-0.5 * ((rows - trace(columns)) / 1.5) ** 2)
+    return image + 30 * np.exp(-0.5 * ((rows - 50) / 1.5) ** 2), trace
+
+
+def _write_2d_with_aperture(path, sky=True, columns=None):
+    data, _ = _ridge_image()
+    sci = fits.ImageHDU(
+        data=data, header=_linear_wcs_header(data), name=SCIENCE_EXTENSION
+    )
+    primary = fits.PrimaryHDU()
+    if sky:
+        primary.header["SKYCORR"] = "2026-01-01"
+    extra = {} if columns is None else {"columns": columns}
+    fits.HDUList([primary, sci, _aperture_hdu(**extra)]).writeto(path)
 
 
 class TestQueryParam:
@@ -91,7 +162,6 @@ class TestSpectraAre2d:
         assert _spectra_are_2d([("a", _spectrum(1)), ("b", _spectrum(2))]) is True
 
 
-
 class TestDragonsHduToSpectrum:
     def test_reads_1d_flux_with_bunit(self):
         data = np.arange(5, dtype="float64")
@@ -122,6 +192,156 @@ class TestDragonsHduToSpectrum:
         hdu = fits.ImageHDU(data=None)
         assert _dragons_hdu_to_spectrum(hdu) is None
 
+    @staticmethod
+    def _sci(data, bunit="count"):
+        return fits.ImageHDU(
+            data=data, header=_linear_wcs_header(data, bunit=bunit), name="SCI"
+        )
+
+    def test_var_becomes_std_dev_uncertainty_in_flux_unit(self):
+        data = np.arange(1, 6, dtype="float64")
+        var = np.array([1, 4, 9, 16, 25], dtype="float32")
+        spectrum = _dragons_hdu_to_spectrum(
+            self._sci(data, bunit="W m-2 nm-1"), var_hdu=fits.ImageHDU(data=var)
+        )
+        assert isinstance(spectrum.uncertainty, StdDevUncertainty)
+        np.testing.assert_allclose(spectrum.uncertainty.array, [1, 2, 3, 4, 5])
+        assert spectrum.uncertainty.unit == spectrum.flux.unit
+        assert spectrum.uncertainty.unit == u.Unit("W m-2 nm-1")
+
+    def test_negative_variance_becomes_nan_without_warning(self):
+        data = np.ones(3)
+        var = np.array([4.0, -1.0, np.inf], dtype="float32")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            spectrum = _dragons_hdu_to_spectrum(
+                self._sci(data), var_hdu=fits.ImageHDU(data=var)
+            )
+        sigma = spectrum.uncertainty.array
+        assert sigma[0] == 2.0
+        assert np.isnan(sigma[1])
+        assert np.isinf(sigma[2])
+
+    def test_dq_becomes_boolean_mask(self):
+        data = np.ones(6)
+        dq = np.array([0, 1, 4, 0, 8, 1 | 16 | 64], dtype="uint16")
+        spectrum = _dragons_hdu_to_spectrum(
+            self._sci(data), dq_hdu=fits.ImageHDU(data=dq)
+        )
+        assert spectrum.mask.dtype == bool
+        np.testing.assert_array_equal(spectrum.mask, dq != 0)
+
+    def test_uint16_dq_round_trips_through_a_file(self, tmp_path):
+        path = tmp_path / "dq.fits"
+        dq = np.array([0, 1, 40000, 0, 65535], dtype="uint16")
+        fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(data=dq)]).writeto(path)
+        with fits.open(path) as hdul:
+            spectrum = _dragons_hdu_to_spectrum(self._sci(np.ones(5)), dq_hdu=hdul[1])
+        assert spectrum.mask.dtype == bool
+        np.testing.assert_array_equal(spectrum.mask, [False, True, True, False, True])
+
+    def test_mismatched_var_is_ignored(self):
+        spectrum = _dragons_hdu_to_spectrum(
+            self._sci(np.ones(5)),
+            var_hdu=fits.ImageHDU(data=np.ones(4, dtype="float32")),
+            dq_hdu=fits.ImageHDU(data=np.zeros(5, dtype="uint16")),
+        )
+        assert spectrum is not None
+        assert spectrum.uncertainty is None
+        assert spectrum.mask is not None
+
+    def test_mismatched_dq_is_ignored(self):
+        spectrum = _dragons_hdu_to_spectrum(
+            self._sci(np.ones(5)),
+            var_hdu=fits.ImageHDU(data=np.ones(5, dtype="float32")),
+            dq_hdu=fits.ImageHDU(data=np.zeros(3, dtype="uint16")),
+        )
+        assert spectrum is not None
+        assert spectrum.mask is None
+        assert spectrum.uncertainty is not None
+
+    def test_without_companions_has_no_uncertainty_or_mask(self):
+        spectrum = _dragons_hdu_to_spectrum(self._sci(np.ones(5)))
+        assert spectrum.uncertainty is None
+        assert spectrum.mask is None
+
+    def test_2d_companions_match_flux_shape(self):
+        data = np.ones((4, 6))
+        spectrum = _dragons_hdu_to_spectrum(
+            self._sci(data),
+            var_hdu=fits.ImageHDU(data=np.full((4, 6), 4.0, dtype="float32")),
+            dq_hdu=fits.ImageHDU(data=np.ones((4, 6), dtype="uint16")),
+        )
+        assert spectrum.uncertainty.array.shape == spectrum.flux.shape
+        assert spectrum.mask.shape == spectrum.flux.shape
+        assert spectrum.mask.all()
+
+    def test_sci_header_becomes_meta_with_comments(self):
+        data = np.arange(5, dtype="float64")
+        header = _linear_wcs_header(data)
+        header["OBJECT"] = ("HD 1234", "target name")
+        spectrum = _dragons_hdu_to_spectrum(fits.ImageHDU(data=data, header=header))
+        assert spectrum.meta["OBJECT"] == "HD 1234"
+        assert spectrum.meta["CTYPE1"] == "WAVE"
+        assert spectrum.meta[COMMENTCARD_KEY]["OBJECT"] == "target name"
+        assert PRIHDR_KEY not in spectrum.meta
+
+    def test_primary_header_goes_under_prihdr_key(self):
+        data = np.arange(5, dtype="float64")
+        primary = fits.Header({"INSTRUME": "GMOS-N"})
+        spectrum = _dragons_hdu_to_spectrum(self._sci(data), primary_header=primary)
+        assert spectrum.meta[PRIHDR_KEY]["INSTRUME"] == "GMOS-N"
+
+    def test_meta_failure_does_not_drop_the_spectrum(self, monkeypatch):
+        def boom(header):
+            raise ValueError("bad header")
+
+        monkeypatch.setattr(jdaviz_app, "standardize_metadata", boom)
+        spectrum = _dragons_hdu_to_spectrum(self._sci(np.arange(5.0)))
+        assert spectrum is not None
+        assert PRIHDR_KEY not in spectrum.meta
+
+    def test_meta_survives_display_spectral_axis(self):
+        data = np.arange(5, dtype="float64")
+        header = _linear_wcs_header(data)
+        header["OBJECT"] = "HD 1234"
+        spectrum = _dragons_hdu_to_spectrum(
+            fits.ImageHDU(data=data, header=header),
+            primary_header=fits.Header({"INSTRUME": "GMOS-N"}),
+        )
+        converted = _with_display_spectral_axis(spectrum)
+        assert converted.meta["OBJECT"] == "HD 1234"
+        assert converted.meta[PRIHDR_KEY]["INSTRUME"] == "GMOS-N"
+
+    def test_gwcs_extension_replaces_header_wcs(self):
+        wcs_hdu, model = _chebyshev_wcs_hdu()
+        data = np.ones(10)
+        spectrum = _dragons_hdu_to_spectrum(self._sci(data), wcs_hdu=wcs_hdu)
+        expected = model(np.arange(10))
+        np.testing.assert_allclose(spectrum.spectral_axis.to_value(u.nm), expected)
+        # The linear header WCS would give 1, 2, 3, ... instead.
+        assert not np.allclose(spectrum.spectral_axis.value, np.arange(1, 11))
+
+    def test_unparsable_wcs_extension_falls_back_to_header(self):
+        col = fits.Column(name="other", format="A4", array=np.array(["abcd"]))
+        bad = fits.TableHDU.from_columns([col], name="WCS")
+        spectrum = _dragons_hdu_to_spectrum(self._sci(np.ones(5)), wcs_hdu=bad)
+        assert spectrum is not None
+        np.testing.assert_allclose(spectrum.spectral_axis.value, np.arange(1, 6))
+
+    def test_gwcs_rejected_by_spectrum_falls_back_to_header(self, monkeypatch):
+        real = jdaviz_app.Spectrum
+
+        def picky(*, flux, wcs, **kw):
+            if not isinstance(wcs, WCS):
+                raise ValueError("unsupported")
+            return real(flux=flux, wcs=wcs, **kw)
+
+        monkeypatch.setattr(jdaviz_app, "Spectrum", picky)
+        monkeypatch.setattr(jdaviz_app, "_dragons_gwcs", lambda hdu: object())
+        spectrum = _dragons_hdu_to_spectrum(self._sci(np.ones(5)), wcs_hdu=object())
+        assert spectrum is not None
+        np.testing.assert_allclose(spectrum.spectral_axis.value, np.arange(1, 6))
 
 
 class TestReadDragonsSpectra:
@@ -168,6 +388,82 @@ class TestReadDragonsSpectra:
         labels = {label for label, _ in spectra}
         assert labels == {"multi [SCI,1]", "multi [SCI,2]"}
 
+    def test_companions_are_matched_by_extver_with_shuffled_hdus(self, tmp_path):
+        path = tmp_path / "apertures.fits"
+        data = np.arange(1, 5, dtype="float64")
+        hdus = {"SCI": [], VARIANCE_EXTENSION: [], QUALITY_EXTENSION: []}
+        for ver in (1, 2):
+            sci = fits.ImageHDU(data=data, header=_linear_wcs_header(data), name="SCI")
+            var = fits.ImageHDU(
+                data=np.full(4, 4.0 * ver**2, dtype="float32"), name="VAR"
+            )
+            dq = fits.ImageHDU(data=np.full(4, ver - 1, dtype="uint16"), name="DQ")
+            for hdu in (sci, var, dq):
+                hdu.ver = ver
+            hdus["SCI"].append(sci)
+            hdus[VARIANCE_EXTENSION].append(var)
+            hdus[QUALITY_EXTENSION].append(dq)
+        ordered = [fits.PrimaryHDU(), *hdus["SCI"]]
+        ordered += [*hdus[VARIANCE_EXTENSION][::-1], *hdus[QUALITY_EXTENSION]]
+        fits.HDUList(ordered).writeto(path)
+
+        spectra = dict(_read_dragons_spectra(path))
+        first, second = spectra["apertures [SCI,1]"], spectra["apertures [SCI,2]"]
+        np.testing.assert_allclose(first.uncertainty.array, 2.0)
+        np.testing.assert_allclose(second.uncertainty.array, 4.0)
+        assert not first.mask.any()
+        assert second.mask.all()
+
+    def test_sci_without_companions_has_no_uncertainty_or_mask(self, tmp_path):
+        path = tmp_path / "plain.fits"
+        data = np.arange(5, dtype="float64")
+        sci = fits.ImageHDU(
+            data=data, header=_linear_wcs_header(data), name=SCIENCE_EXTENSION
+        )
+        fits.HDUList([fits.PrimaryHDU(), sci]).writeto(path)
+
+        spectrum = _read_dragons_spectra(path)[0][1]
+        assert spectrum.uncertainty is None
+        assert spectrum.mask is None
+
+    def test_headers_reach_meta_from_a_file(self, tmp_path):
+        path = tmp_path / "meta.fits"
+        data = np.arange(5, dtype="float64")
+        sci = fits.ImageHDU(data=data, header=_linear_wcs_header(data), name="SCI")
+        sci.header["OBJECT"] = ("HD 1234", "target")
+        primary = fits.PrimaryHDU()
+        primary.header["INSTRUME"] = "GMOS-N"
+        fits.HDUList([primary, sci]).writeto(path)
+
+        meta = _read_dragons_spectra(path)[0][1].meta
+        assert meta["OBJECT"] == "HD 1234"
+        assert meta[COMMENTCARD_KEY]["OBJECT"] == "target"
+        assert meta[PRIHDR_KEY]["INSTRUME"] == "GMOS-N"
+
+    def test_gwcs_extension_is_matched_by_extver(self, tmp_path):
+        path = tmp_path / "gwcs.fits"
+        wcs_hdu, model = _chebyshev_wcs_hdu(extver=1)
+        data = np.ones(10)
+        sci = fits.ImageHDU(data=data, header=_linear_wcs_header(data), name="SCI")
+        sci.ver = 1
+        fits.HDUList([fits.PrimaryHDU(), sci, wcs_hdu]).writeto(path)
+
+        spectrum = _read_dragons_spectra(path)[0][1]
+        np.testing.assert_allclose(
+            spectrum.spectral_axis.to_value(u.nm), model(np.arange(10))
+        )
+
+    def test_unparsable_wcs_extension_still_returns_spectrum(self, tmp_path):
+        path = tmp_path / "badwcs.fits"
+        data = np.arange(5, dtype="float64")
+        sci = fits.ImageHDU(data=data, header=_linear_wcs_header(data), name="SCI")
+        col = fits.Column(name="other", format="A4", array=np.array(["abcd"]))
+        bad = fits.TableHDU.from_columns([col], name="WCS")
+        fits.HDUList([fits.PrimaryHDU(), sci, bad]).writeto(path)
+
+        spectrum = _read_dragons_spectra(path)[0][1]
+        np.testing.assert_allclose(spectrum.spectral_axis.value, np.arange(1, 6))
+
     def test_2d_sci_extension_is_read(self, tmp_path):
         path = tmp_path / "spec2d.fits"
         data = np.zeros((4, 6), dtype="float64")
@@ -179,6 +475,59 @@ class TestReadDragonsSpectra:
         spectra = _read_dragons_spectra(path)
         assert spectra is not None
         assert spectra[0][1].flux.ndim == 2
+
+    @pytest.mark.parametrize("sky", [True, False])
+    def test_2d_sci_keeps_aperture_one_in_meta(self, tmp_path, sky):
+        path = tmp_path / "ap.fits"
+        _write_2d_with_aperture(path, sky=sky)
+
+        meta = _read_dragons_spectra(path)[0][1].meta
+        assert meta[APERTURE_META_KEY] == {
+            "degree": 2,
+            "coeffs": list(APERTURE_COEFFS),
+            "domain": APERTURE_DOMAIN,
+            "lower": -4.0,
+            "upper": 4.0,
+            "sky_subtracted": sky,
+        }
+
+    def test_1d_sci_never_gets_aperture(self, tmp_path):
+        path = tmp_path / "ap1d.fits"
+        data = np.arange(5, dtype="float64")
+        sci = fits.ImageHDU(
+            data=data, header=_linear_wcs_header(data), name=SCIENCE_EXTENSION
+        )
+        fits.HDUList([fits.PrimaryHDU(), sci, _aperture_hdu()]).writeto(path)
+
+        meta = _read_dragons_spectra(path)[0][1].meta
+        assert APERTURE_META_KEY not in meta
+
+    def test_aperture_with_other_extver_is_ignored(self, tmp_path):
+        path = tmp_path / "ver.fits"
+        data, _ = _ridge_image()
+        sci = fits.ImageHDU(
+            data=data, header=_linear_wcs_header(data), name=SCIENCE_EXTENSION
+        )
+        fits.HDUList([fits.PrimaryHDU(), sci, _aperture_hdu(extver=2)]).writeto(path)
+
+        meta = _read_dragons_spectra(path)[0][1].meta
+        assert APERTURE_META_KEY not in meta
+
+    def test_malformed_aperture_keeps_the_spectrum(self, tmp_path):
+        path = tmp_path / "bad.fits"
+        _write_2d_with_aperture(path, columns=("number", "c0", "aper_lower"))
+
+        spectra = _read_dragons_spectra(path)
+        assert spectra is not None
+        assert APERTURE_META_KEY not in spectra[0][1].meta
+
+    def test_aperture_survives_display_axis_conversion(self, tmp_path):
+        path = tmp_path / "disp.fits"
+        _write_2d_with_aperture(path)
+
+        spectrum = _read_dragons_spectra(path)[0][1]
+        converted = _with_display_spectral_axis(spectrum)
+        assert converted.meta[APERTURE_META_KEY] == spectrum.meta[APERTURE_META_KEY]
 
     def test_unreadable_sci_extension_is_skipped(self, tmp_path, monkeypatch):
         path = tmp_path / "multi.fits"
@@ -196,7 +545,7 @@ class TestReadDragonsSpectra:
         monkeypatch.setattr(
             jdaviz_app,
             "_dragons_hdu_to_spectrum",
-            lambda hdu: None if hdu.ver == 2 else real(hdu),
+            lambda hdu, **kw: None if hdu.ver == 2 else real(hdu, **kw),
         )
 
         spectra = _read_dragons_spectra(path)
@@ -211,9 +560,10 @@ class TestReadDragonsSpectra:
         )
         fits.HDUList([fits.PrimaryHDU(), sci]).writeto(path)
 
-        monkeypatch.setattr(jdaviz_app, "_dragons_hdu_to_spectrum", lambda hdu: None)
+        monkeypatch.setattr(
+            jdaviz_app, "_dragons_hdu_to_spectrum", lambda hdu, **kw: None
+        )
         assert _read_dragons_spectra(path) is None
-
 
 
 class TestResolveSpectra:
@@ -234,8 +584,6 @@ class TestResolveSpectra:
 
     @pytest.mark.django_db
     def test_missing_file_on_disk_returns_error(self, monkeypatch):
-        from goats_tom.tests.factories import DataProductFactory
-
         dp = DataProductFactory()
         # Remove the backing file so the on-disk existence check fails.
         Path(dp.data.path).unlink()
@@ -245,8 +593,6 @@ class TestResolveSpectra:
 
     @pytest.mark.django_db
     def test_dataproduct_without_file_returns_error(self):
-        from goats_tom.tests.factories import DataProductFactory
-
         dp = DataProductFactory()
         dp.data = ""
         dp.save()
@@ -256,8 +602,6 @@ class TestResolveSpectra:
 
     @pytest.mark.django_db
     def test_processor_error_falls_back_to_path(self, monkeypatch):
-        from goats_tom.tests.factories import DataProductFactory
-
         dp = DataProductFactory()
         monkeypatch.setattr(jdaviz_app, "_read_dragons_spectra", lambda p: None)
 
@@ -274,8 +618,6 @@ class TestResolveSpectra:
 
     @pytest.mark.django_db
     def test_dragons_reader_result_is_returned(self, monkeypatch):
-        from goats_tom.tests.factories import DataProductFactory
-
         dp = DataProductFactory()
         labelled = [("lbl", _spectrum(1))]
         monkeypatch.setattr(jdaviz_app, "_read_dragons_spectra", lambda p: labelled)
@@ -287,8 +629,6 @@ class TestResolveSpectra:
 
     @pytest.mark.django_db
     def test_falls_back_to_path_when_no_reader_handles_file(self, monkeypatch):
-        from goats_tom.tests.factories import DataProductFactory
-
         dp = DataProductFactory()
         monkeypatch.setattr(jdaviz_app, "_read_dragons_spectra", lambda p: None)
         monkeypatch.setattr(jdaviz_app, "_read_processor_spectra", lambda dp: [])
@@ -301,8 +641,6 @@ class TestResolveSpectra:
 
     @pytest.mark.django_db
     def test_processor_spectra_get_indexed_labels_when_multiple(self, monkeypatch):
-        from goats_tom.tests.factories import DataProductFactory
-
         dp = DataProductFactory()
         monkeypatch.setattr(jdaviz_app, "_read_dragons_spectra", lambda p: None)
         monkeypatch.setattr(
@@ -319,8 +657,6 @@ class TestResolveSpectra:
 
     @pytest.mark.django_db
     def test_single_processor_spectrum_uses_stem_label(self, monkeypatch):
-        from goats_tom.tests.factories import DataProductFactory
-
         dp = DataProductFactory()
         monkeypatch.setattr(jdaviz_app, "_read_dragons_spectra", lambda p: None)
         monkeypatch.setattr(
@@ -331,7 +667,6 @@ class TestResolveSpectra:
         assert error is None
         assert len(spectra) == 1
         assert spectra[0][0] == path.stem
-
 
 
 class TestCallOffEventLoop:
@@ -346,16 +681,12 @@ class TestCallOffEventLoop:
             _call_off_event_loop(boom)
 
     def test_closes_db_connections_after_call(self, monkeypatch):
-        from django.db import connections
-
         closed = []
         monkeypatch.setattr(connections, "close_all", lambda: closed.append(True))
         _call_off_event_loop(lambda: None)
         assert closed == [True]
 
     def test_closes_db_connections_even_on_error(self, monkeypatch):
-        from django.db import connections
-
         closed = []
         monkeypatch.setattr(connections, "close_all", lambda: closed.append(True))
 
@@ -365,7 +696,6 @@ class TestCallOffEventLoop:
         with pytest.raises(RuntimeError):
             _call_off_event_loop(boom)
         assert closed == [True]
-
 
 
 class TestLoaderFormats:
@@ -450,7 +780,6 @@ class TestWidget:
         assert _widget(viz) is public
 
 
-
 class _FakeApp:
     """Stand-in for the jdaviz app recording ``load`` calls."""
 
@@ -513,6 +842,128 @@ class TestWithDisplaySpectralAxis:
     def test_unconvertible_spectrum_is_returned_unchanged(self):
         spectrum = types.SimpleNamespace(flux=np.zeros(3))
         assert _with_display_spectral_axis(spectrum) is spectrum
+
+
+class TestSeedDragonsExtraction:
+    LABEL = "ridge"
+
+    def _build(self, tmp_path, sky):
+        path = tmp_path / f"{self.LABEL}.fits"
+        _write_2d_with_aperture(path, sky=sky)
+        spectra = _read_dragons_spectra(path)
+        return _build_specviz(path, spectra)
+
+    @pytest.mark.parametrize("sky", [True, False])
+    def test_plugin_is_configured_and_1d_follows_the_bright_ridge(self, tmp_path, sky):
+        viz, load_error = self._build(tmp_path, sky)
+        assert load_error is None
+
+        labels = [data.label for data in viz._app.data_collection]
+        assert labels == [self.LABEL, f"{self.LABEL} (auto-ext)"]
+        plugin = viz.plugins["2D Spectral Extraction"]
+        assert plugin.trace_type.selected == "Chebyshev"
+        assert plugin.trace_order == 2
+        assert plugin.ext_type.selected == "Boxcar"
+        assert plugin.ext_width == pytest.approx(8.0)
+        expected = self.LABEL if sky else "From Plugin"
+        assert plugin.ext_dataset.selected == expected
+
+        flux = viz._app.data_collection[f"{self.LABEL} (auto-ext)"].get_object().flux
+        # Gaussian (A=100, sigma=1.5) sums to ~376; the fainter ridge would give ~113.
+        middle = flux.value[50:150]
+        assert np.all(middle > 300)
+        assert np.all(middle < 420)
+
+    def test_trace_pixel_is_the_aperture_centre_at_mid_domain(self, tmp_path):
+        viz, _ = self._build(tmp_path, True)
+        _, trace = _ridge_image()
+        plugin = viz.plugins["2D Spectral Extraction"]
+        assert plugin.trace_pixel == pytest.approx(float(trace(99.5)))
+        assert plugin.trace_window == 8
+
+    def test_failure_keeps_jdaviz_auto_extraction(self, tmp_path, monkeypatch):
+        def boom(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(jdaviz_app, "_seed_dragons_extraction", boom)
+        viz, load_error = self._build(tmp_path, True)
+        assert load_error is None
+        labels = [data.label for data in viz._app.data_collection]
+        assert labels == [self.LABEL, f"{self.LABEL} (auto-ext)"]
+        assert viz.plugins["2D Spectral Extraction"].trace_type.selected == "Flat"
+
+
+class TestFinishLoad:
+    @staticmethod
+    def _spectrum(ctype=None, mask=True, n=20, ndim=1):
+        shape = (n,) if ndim == 1 else (10, n)
+        data = np.ones(shape)
+        kwargs = {}
+        if mask:
+            bad = np.zeros(shape, dtype=bool)
+            bad[..., 3] = True
+            kwargs["mask"] = bad
+        if ctype is not None:
+            kwargs["meta"] = {"CTYPE1": ctype}
+        return Spectrum(
+            flux=data * u.count, wcs=WCS(_linear_wcs_header(data)), **kwargs
+        )
+
+    @staticmethod
+    def _record(monkeypatch):
+        sent = []
+        original = jdaviz_app._create_app
+
+        def create():
+            viz = original()
+            viz._app.hub.subscribe(viz._app, SnackbarMessage, handler=sent.append)
+            return viz
+
+        monkeypatch.setattr(jdaviz_app, "_create_app", create)
+        return sent
+
+    def test_mask_is_loaded_but_not_drawn(self):
+        viz, error = _build_specviz(Path("s.fits"), [("s", self._spectrum())])
+        assert error is None
+        assert viz._app.data_collection["s"].get_component("mask").data.sum() == 1
+        viewers = [
+            v for v in viz._app._viewer_store.values() if hasattr(v, "display_mask")
+        ]
+        assert viewers
+        assert not any(v.display_mask for v in viewers)
+
+    def test_air_wavelengths_send_one_snackbar(self, monkeypatch):
+        sent = self._record(monkeypatch)
+        spectra = [(f"s{i}", self._spectrum("AWAV")) for i in range(3)]
+        _, error = _build_specviz(Path("s.fits"), spectra)
+        assert error is None
+        assert [m.text for m in sent].count(AIR_WAVELENGTH_MESSAGE) == 1
+        assert AIR_WAVELENGTH_MESSAGE == (
+            "Wavelengths in this file are in air. Select an air line list in "
+            "Line Lists to mark lines at the right positions."
+        )
+
+    def test_air_wavelengths_2d_send_snackbar(self, monkeypatch):
+        sent = self._record(monkeypatch)
+        spectra = [("s", self._spectrum("AWAV", ndim=2, n=40))]
+        _, error = _build_specviz(Path("s.fits"), spectra)
+        assert error is None
+        assert [m.text for m in sent].count(AIR_WAVELENGTH_MESSAGE) == 1
+
+    @pytest.mark.parametrize("ctype", ["WAVE", None])
+    def test_other_wavelengths_send_no_snackbar(self, monkeypatch, ctype):
+        sent = self._record(monkeypatch)
+        _, error = _build_specviz(Path("s.fits"), [("s", self._spectrum(ctype))])
+        assert error is None
+        assert AIR_WAVELENGTH_MESSAGE not in [m.text for m in sent]
+
+    def test_failing_broadcast_does_not_fail_the_load(self, monkeypatch):
+        def boom(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(jdaviz_app, "SnackbarMessage", boom)
+        _, error = _build_specviz(Path("s.fits"), [("s", self._spectrum("AWAV"))])
+        assert error is None
 
 
 class TestBuildSpecviz:
