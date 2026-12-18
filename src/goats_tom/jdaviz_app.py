@@ -33,10 +33,15 @@ import ipygoldenlayout
 import ipysplitpanes
 import ipyvue
 import jdaviz
+import numpy as np
 import solara
 from astropy.io import fits
+from astropy.modeling import models
+from astropy.nddata import StdDevUncertainty
 from astropy.wcs import WCS
 from jdaviz.app import custom_components
+from jdaviz.core.events import SnackbarMessage
+from jdaviz.utils import PRIHDR_KEY, standardize_metadata
 from specutils import Spectrum
 
 __all__ = ["Page"]
@@ -49,10 +54,31 @@ DATAPRODUCT_PARAM = "dataproduct"
 #: FITS extension holding the science flux in DRAGONS/Gemini MEF spectra.
 SCIENCE_EXTENSION = "SCI"
 
+#: FITS extension holding the flux variance (same EXTVER as its ``SCI``).
+VARIANCE_EXTENSION = "VAR"
+
+#: FITS extension holding the data-quality bitmask (same EXTVER as its ``SCI``).
+QUALITY_EXTENSION = "DQ"
+
+#: FITS extension holding DRAGONS' serialized gWCS (same EXTVER as its ``SCI``).
+WCS_EXTENSION = "WCS"
+
+#: FITS extension holding DRAGONS' extraction apertures (same EXTVER as its ``SCI``).
+APERTURE_EXTENSION = "APERTURE"
+
+#: Private ``meta`` key (hidden by jdaviz's Metadata plugin) with aperture 1's trace.
+APERTURE_META_KEY = "_dragons_aperture"
+
 #: User-facing message when a file cannot be loaded as a spectrum (1D or 2D).
 UNSUPPORTED_MESSAGE = (
     "Could not load {name} as a spectrum. It may not be spectroscopic data "
     "(e.g. a calibration frame, or a format jdaviz does not recognise)."
+)
+
+#: Snackbar shown when a DRAGONS file has air wavelengths (``CTYPE1 = "AWAV"``).
+AIR_WAVELENGTH_MESSAGE = (
+    "Wavelengths in this file are in air. Select an air line list in Line Lists "
+    "to mark lines at the right positions."
 )
 
 #: Unit the spectral axis is displayed in, matching the TOM spectrum plots.
@@ -271,16 +297,42 @@ def _resolve_spectra(
     return path, labelled, None
 
 
-def _dragons_hdu_to_spectrum(hdu: Any) -> Any | None:
+def _dragons_hdu_to_spectrum(
+    hdu: Any,
+    var_hdu: Any | None = None,
+    dq_hdu: Any | None = None,
+    wcs_hdu: Any | None = None,
+    primary_header: Any | None = None,
+    aperture_hdu: Any | None = None,
+) -> Any | None:
     """Build a specutils ``Spectrum`` from a single DRAGONS ``SCI`` HDU.
 
     Works for both 1D (extracted) and 2D (rectified) ``SCI`` images: the flux
     keeps the HDU's WCS, so its real wavelength axis (nm for DRAGONS) survives.
+    ``VAR`` becomes a ``StdDevUncertainty`` (sqrt of the variance, in the flux unit)
+    and ``DQ`` a boolean mask (``True`` where the bitmask is non-zero). A companion
+    that is missing or whose shape differs from ``SCI`` is ignored.
+
+    When ``wcs_hdu`` holds DRAGONS' exact gWCS it replaces the (approximate) header
+    WCS; if it cannot be parsed or used, the header WCS is used. The ``SCI`` header
+    (and the primary header, if given) become the spectrum's ``meta`` so jdaviz's
+    Metadata plugin shows them.
 
     Parameters
     ----------
     hdu : astropy.io.fits.ImageHDU
         A ``SCI`` image HDU (1D or 2D data).
+    var_hdu : astropy.io.fits.ImageHDU, optional
+        The ``VAR`` HDU with the same ``EXTVER`` as ``hdu``.
+    dq_hdu : astropy.io.fits.ImageHDU, optional
+        The ``DQ`` HDU with the same ``EXTVER`` as ``hdu``.
+    wcs_hdu : astropy.io.fits.TableHDU, optional
+        The ``WCS`` table HDU with the same ``EXTVER`` as ``hdu``.
+    primary_header : astropy.io.fits.Header, optional
+        The file's primary header, exposed under ``meta[PRIHDR_KEY]``.
+    aperture_hdu : astropy.io.fits.BinTableHDU, optional
+        The ``APERTURE`` table with the same ``EXTVER`` as ``hdu``; for a 2D ``SCI``
+        its aperture 1 is kept in ``meta[APERTURE_META_KEY]``.
 
     Returns
     -------
@@ -294,11 +346,119 @@ def _dragons_hdu_to_spectrum(hdu: Any) -> Any | None:
         flux_unit = u.count
     try:
         flux = hdu.data.astype("float64") * flux_unit
-        wcs = WCS(header)
-        return Spectrum(flux=flux, wcs=wcs)
+        kwargs = {}
+        try:
+            kwargs["meta"] = standardize_metadata(header)
+            if primary_header is not None:
+                kwargs["meta"][PRIHDR_KEY] = standardize_metadata(primary_header)
+        except Exception as exc:  # noqa: BLE001 -- metadata is optional.
+            logger.info("Could not read FITS headers as metadata: %s", exc)
+            kwargs.pop("meta", None)
+        if flux.ndim == 2:
+            aperture = _dragons_aperture(aperture_hdu, primary_header)
+            if aperture is not None:
+                kwargs.setdefault("meta", {})[APERTURE_META_KEY] = aperture
+        variance = _companion_data(var_hdu, flux.shape, VARIANCE_EXTENSION)
+        if variance is not None:
+            with np.errstate(invalid="ignore"):
+                # No unit: it inherits the flux unit (BUNIT of VAR is not squared).
+                kwargs["uncertainty"] = StdDevUncertainty(
+                    np.sqrt(variance.astype("float64"))
+                )
+        quality = _companion_data(dq_hdu, flux.shape, QUALITY_EXTENSION)
+        if quality is not None:
+            # Boolean: jdaviz does ``flux[~mask]``, which would flip bits on integers.
+            kwargs["mask"] = quality != 0
+        gwcs = _dragons_gwcs(wcs_hdu)
+        if gwcs is not None:
+            try:
+                return Spectrum(flux=flux, wcs=gwcs, **kwargs)
+            except Exception as exc:  # noqa: BLE001 -- use the header WCS instead.
+                logger.info("Could not use the gWCS extension: %s", exc)
+        return Spectrum(flux=flux, wcs=WCS(header), **kwargs)
     except Exception as exc:  # noqa: BLE001 -- malformed WCS/data: fall back.
         logger.info("Could not read SCI extension as a spectrum: %s", exc)
         return None
+
+
+def _dragons_aperture(hdu: Any | None, primary_header: Any | None) -> dict | None:
+    """Return aperture 1 of a DRAGONS ``APERTURE`` table as a plain dict, or ``None``.
+
+    Parameters
+    ----------
+    hdu : astropy.io.fits.BinTableHDU or None
+        The ``APERTURE`` extension, if the file has one.
+    primary_header : astropy.io.fits.Header or None
+        The file's primary header; ``SKYCORR`` there means the data are sky-subtracted.
+
+    Returns
+    -------
+    dict or None
+        ``degree``, ``coeffs``, ``domain``, ``lower``, ``upper`` and
+        ``sky_subtracted``; ``None`` if the table is missing or malformed.
+    """
+    if hdu is None or hdu.data is None:
+        return None
+    try:
+        names = hdu.data.columns.names
+        coeff_names = sorted(
+            (n for n in names if n.startswith("c") and n[1:].isdigit()),
+            key=lambda n: int(n[1:]),
+        )
+        row = hdu.data[hdu.data["number"] == 1][0]
+        header = hdu.header
+        return {
+            "degree": len(coeff_names) - 1,
+            "coeffs": [float(row[n]) for n in coeff_names],
+            "domain": (float(header["DOMAIN_START"]), float(header["DOMAIN_END"])),
+            "lower": float(row["aper_lower"]),
+            "upper": float(row["aper_upper"]),
+            "sky_subtracted": primary_header is not None
+            and "SKYCORR" in primary_header,
+        }
+    except Exception as exc:  # noqa: BLE001 -- the aperture is optional.
+        logger.info("Could not read the APERTURE extension: %s", exc)
+        return None
+
+
+def _dragons_gwcs(hdu: Any | None) -> Any | None:
+    """Return the gWCS stored in a DRAGONS ``WCS`` table HDU, or ``None``.
+
+    Parameters
+    ----------
+    hdu : astropy.io.fits.TableHDU or None
+        The ``WCS`` extension, if the file has one.
+    """
+    if hdu is None:
+        return None
+    try:
+        # Lazy: astrodata is a heavy import.
+        from astrodata.fits import asdftablehdu_to_wcs  # noqa: PLC0415
+
+        return asdftablehdu_to_wcs(hdu)
+    except Exception as exc:  # noqa: BLE001 -- includes ImportError.
+        logger.info("Could not read the WCS extension: %s", exc)
+        return None
+
+
+def _companion_data(hdu: Any | None, shape: tuple, name: str) -> Any | None:
+    """Return a ``VAR``/``DQ`` HDU's data if it matches ``shape``, else ``None``.
+
+    Parameters
+    ----------
+    hdu : astropy.io.fits.ImageHDU or None
+        The companion HDU, if the file has one.
+    shape : tuple
+        Shape of the ``SCI`` data it must match.
+    name : str
+        Extension name, used in the log message.
+    """
+    if hdu is None or hdu.data is None:
+        return None
+    if hdu.data.shape != shape:
+        logger.info("Ignoring %s extension: shape does not match SCI.", name)
+        return None
+    return hdu.data
 
 
 def _read_dragons_spectra(path: Path) -> list | None:
@@ -344,8 +504,16 @@ def _read_dragons_spectra(path: Path) -> list | None:
                     return None
                 multiple = len(sci_hdus) > 1
                 spectra = []
+                companions = {(hdu.name, hdu.ver): hdu for hdu in hdul}
                 for hdu in sci_hdus:
-                    spectrum = _dragons_hdu_to_spectrum(hdu)
+                    spectrum = _dragons_hdu_to_spectrum(
+                        hdu,
+                        var_hdu=companions.get((VARIANCE_EXTENSION, hdu.ver)),
+                        dq_hdu=companions.get((QUALITY_EXTENSION, hdu.ver)),
+                        wcs_hdu=companions.get((WCS_EXTENSION, hdu.ver)),
+                        primary_header=hdul[0].header,
+                        aperture_hdu=companions.get((APERTURE_EXTENSION, hdu.ver)),
+                    )
                     if spectrum is None:
                         continue
                     label = f"{path.stem} [SCI,{hdu.ver}]" if multiple else path.stem
@@ -473,6 +641,70 @@ def _with_display_spectral_axis(spectrum: Any) -> Any:
         return spectrum
 
 
+def _seed_dragons_extraction(viz: Any, label: str, aperture: dict) -> None:
+    """Re-extract a 2D spectrum's 1D with DRAGONS' aperture 1, replacing jdaviz's.
+
+    Parameters
+    ----------
+    viz : Any
+        The jdaviz app with the 2D spectrum loaded as ``label``.
+    label : str
+        Data label of the 2D spectrum (the 1D is ``f"{label} (auto-ext)"``).
+    aperture : dict
+        Aperture parameters as stored under :data:`APERTURE_META_KEY`.
+    """
+    plugin = viz.plugins["2D Spectral Extraction"]
+    start, end = aperture["domain"]
+    trace = models.Chebyshev1D(
+        aperture["degree"],
+        domain=(start, end),
+        **{f"c{i}": c for i, c in enumerate(aperture["coeffs"])},
+    )
+    width = aperture["upper"] - aperture["lower"]
+    centre = (aperture["lower"] + aperture["upper"]) / 2
+    plugin.trace_dataset = label
+    plugin.trace_type = "Chebyshev"
+    plugin.trace_order = aperture["degree"]
+    plugin.trace_pixel = float(trace((start + end) / 2) + centre)
+    plugin.trace_window = int(np.ceil(width))
+    plugin.ext_dataset = label if aperture["sky_subtracted"] else "From Plugin"
+    plugin.ext_type = "Boxcar"
+    plugin.ext_width = width
+    ext_label = f"{label} (auto-ext)"
+    # The loader's auto-extraction is not tagged as the plugin's, so allow replacing it.
+    results = plugin._obj.ext_add_results
+    results.label_whitelist_overwrite = [*results.label_whitelist_overwrite, ext_label]
+    plugin.ext_add_results.label = ext_label
+    plugin.export_extract_spectrum(add_data=True)
+
+
+def _finish_load(viz: Any, spectra: list | None) -> None:
+    """Announce air wavelengths once the spectra are loaded; never raises.
+
+    Parameters
+    ----------
+    viz : Any
+        The jdaviz app with the spectra loaded.
+    spectra : list of tuple or None
+        ``(label, specutils.Spectrum)`` pairs that were loaded.
+    """
+    try:
+        if any(
+            (getattr(spectrum, "meta", None) or {}).get("CTYPE1") == "AWAV"
+            for _, spectrum in spectra or []
+        ):
+            viz._app.hub.broadcast(
+                SnackbarMessage(
+                    AIR_WAVELENGTH_MESSAGE,
+                    color="info",
+                    timeout=10000,
+                    sender=viz._app,
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 -- the notice is cosmetic.
+        logger.info("Could not show the air-wavelength notice: %s", exc)
+
+
 def _build_specviz(path: Path, spectra: list | None) -> tuple[Any, str | None]:
     """Create the jdaviz app with the spectra (or file) loaded.
 
@@ -511,6 +743,15 @@ def _build_specviz(path: Path, spectra: list | None) -> tuple[Any, str | None]:
         except Exception as exc:
             logger.info("Could not load %s as a 2D spectrum: %s", path.name, exc)
             return _replace_failed_app(viz), UNSUPPORTED_MESSAGE.format(name=path.name)
+        for label, spectrum in spectra:
+            aperture = (getattr(spectrum, "meta", None) or {}).get(APERTURE_META_KEY)
+            if aperture is None or spectrum.flux.ndim != 2:
+                continue
+            try:
+                _seed_dragons_extraction(viz, label, aperture)
+            except Exception as exc:  # noqa: BLE001 -- keep jdaviz's auto-extraction.
+                logger.info("Could not seed the extraction for %s: %s", label, exc)
+        _finish_load(viz, spectra)
         return viz, None
 
     try:
@@ -526,6 +767,7 @@ def _build_specviz(path: Path, spectra: list | None) -> tuple[Any, str | None]:
     except Exception as exc:
         logger.info("Could not load %s as a spectrum: %s", path.name, exc)
         return _replace_failed_app(viz), UNSUPPORTED_MESSAGE.format(name=path.name)
+    _finish_load(viz, spectra)
     return viz, None
 
 
