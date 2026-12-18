@@ -40,18 +40,21 @@ from goats_tom.jdaviz_app import (
     APERTURE_META_KEY,
     FORMAT_1D,
     FORMAT_2D,
+    OPEN_FAILED_MESSAGE,
     QUALITY_EXTENSION,
     SCIENCE_EXTENSION,
     SPECTRAL_DISPLAY_UNIT,
     UNSUPPORTED_MESSAGE,
     VARIANCE_EXTENSION,
     _build_specviz,
+    _build_viewer,
     _call_off_event_loop,
     _dragons_hdu_to_spectrum,
     _query_param,
     _read_dragons_spectra,
     _read_processor_spectra,
     _resolve_spectra,
+    _resolve_spectra_timed,
     _spectra_are_2d,
     _widget,
     _with_display_spectral_axis,
@@ -363,6 +366,14 @@ class TestReadDragonsSpectra:
     def test_fits_without_sci_extension_returns_none(self, tmp_path):
         path = tmp_path / "image.fits"
         fits.HDUList([fits.PrimaryHDU(data=np.zeros(5))]).writeto(path)
+        assert _read_dragons_spectra(path) is None
+
+    def test_truncated_fits_returns_none(self, tmp_path):
+        path = tmp_path / "cut.fits"
+        fits.HDUList(
+            [fits.PrimaryHDU(), fits.ImageHDU(np.zeros((400, 400)), name="SCI")]
+        ).writeto(path)
+        path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
         assert _read_dragons_spectra(path) is None
 
     def test_single_sci_extension_uses_stem_label(self, tmp_path):
@@ -739,6 +750,65 @@ class TestResolveSpectra:
         assert error is None
         assert len(spectra) == 1
         assert spectra[0][0] == path.stem
+
+
+class TestMessages:
+    def test_unsupported_message(self):
+        assert UNSUPPORTED_MESSAGE == (
+            "Could not load {name} as a spectrum. It may not be spectroscopic data "
+            "(e.g. a calibration frame, or a format jdaviz does not recognize), or "
+            "the file may be damaged."
+        )
+
+    def test_open_failed_message(self):
+        assert OPEN_FAILED_MESSAGE == (
+            "Could not open this file in Analyze. Reload the page to try again."
+        )
+
+
+class TestResolveSpectraTimed:
+    def test_unexpected_error_returns_open_failed_and_logs(self, monkeypatch, caplog):
+        def boom(pk):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(jdaviz_app, "_resolve_spectra", boom)
+        with caplog.at_level("ERROR", logger=jdaviz_app.logger.name):
+            result = _resolve_spectra_timed("1")
+        assert result == (None, None, OPEN_FAILED_MESSAGE)
+        assert any(r.levelname == "ERROR" for r in caplog.records)
+
+    # The resolver runs in a worker thread, which needs committed rows.
+    @pytest.mark.django_db(transaction=True)
+    def test_unreadable_folder_returns_open_failed(self, monkeypatch):
+        dp = DataProductFactory()
+        target = Path(dp.data.path)
+        real_exists = Path.exists
+
+        def exists(self):
+            if self == target:
+                raise PermissionError("denied")
+            return real_exists(self)
+
+        monkeypatch.setattr(Path, "exists", exists)
+        assert _resolve_spectra_timed(str(dp.pk)) == (None, None, OPEN_FAILED_MESSAGE)
+
+
+class TestBuildViewer:
+    PATH = Path("/data/spec.fits")
+
+    def test_failure_returns_open_failed_and_logs(self, monkeypatch, caplog):
+        def boom():
+            raise RuntimeError("no app")
+
+        monkeypatch.setattr(jdaviz_app, "_create_app", boom)
+        with caplog.at_level("ERROR", logger=jdaviz_app.logger.name):
+            assert _build_viewer(self.PATH, None) == (None, OPEN_FAILED_MESSAGE)
+        assert any(r.levelname == "ERROR" for r in caplog.records)
+
+    def test_success_returns_what_build_specviz_returns(self, monkeypatch):
+        fake = _FakeApp()
+        monkeypatch.setattr(jdaviz_app, "_create_app", lambda: fake)
+        assert _build_viewer(self.PATH, None) == (fake, None)
 
 
 class TestCallOffEventLoop:
