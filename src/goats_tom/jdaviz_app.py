@@ -11,11 +11,10 @@ which :func:`goats_tom.jdaviz_asgi.init_solara` sets to ``"goats_tom.jdaviz_app"
 
 .. note::
     Access is gated on an authenticated Django session: the dispatcher in
-    :func:`goats_tom.jdaviz_asgi.mount_jdaviz` rejects the viewer page and every
-    websocket unless the request carries a logged-in session cookie. There is no
-    per-object permission check, so any authenticated user can load any data
-    product's file by primary key -- add an object-level check before exposing
-    this to untrusted users.
+    :func:`goats_tom.jdaviz_asgi.mount_jdaviz` rejects every HTTP and websocket
+    request under ``/jdaviz`` unless it carries the session of an active user.
+    A data product is then opened only if its target is visible to that user, the
+    same rule as the target page; otherwise it reports "not found".
 """
 
 from __future__ import annotations
@@ -44,12 +43,11 @@ from jdaviz.core.events import SnackbarMessage
 from jdaviz.utils import PRIHDR_KEY, standardize_metadata
 from specutils import Spectrum
 
+from goats_tom.jdaviz_asgi import DATAPRODUCT_PARAM
+
 __all__ = ["Page"]
 
 logger = logging.getLogger(__name__)
-
-#: Query parameter carrying the DataProduct primary key (``/jdaviz/?dataproduct=<pk>``).
-DATAPRODUCT_PARAM = "dataproduct"
 
 #: FITS extension holding the science flux in DRAGONS/Gemini MEF spectra.
 SCIENCE_EXTENSION = "SCI"
@@ -80,6 +78,9 @@ UNSUPPORTED_MESSAGE = (
     "(e.g. a calibration frame, or a format jdaviz does not recognize), or the "
     "file may be damaged."
 )
+
+#: Message for a missing data product; also used for one the user cannot see.
+NOT_FOUND_MESSAGE = "Data product {pk!r} not found."
 
 #: User-facing message for an unexpected failure opening a file (details are logged).
 OPEN_FAILED_MESSAGE = (
@@ -276,7 +277,7 @@ def _resolve_spectra(
     try:
         dataproduct = DataProduct.objects.get(pk=pk)
     except (DataProduct.DoesNotExist, ValueError, TypeError):
-        return None, None, f"Data product {pk!r} not found."
+        return None, None, NOT_FOUND_MESSAGE.format(pk=pk)
 
     if not dataproduct.data:
         return None, None, f"Data product {pk} has no associated file."
@@ -851,10 +852,37 @@ def _inject_jdaviz_styles() -> None:
     solara.Style(Path(jdaviz_dir) / "solara.css")
 
 
-def _resolve_spectra_timed(
-    pk: str | None,
+def _resolve_spectra_for_session(
+    pk: str | None, session_key: str | None
 ) -> tuple[Path | None, list | None, str | None]:
-    """Run :func:`_resolve_spectra` under a timeout, degrading to a message.
+    """Run :func:`_resolve_spectra` if the session's user may see the product.
+
+    Parameters
+    ----------
+    pk : str or None
+        The DataProduct primary key from the URL.
+    session_key : str or None
+        The Django session key of the viewer's user.
+
+    Returns
+    -------
+    tuple
+        The :func:`_resolve_spectra` triple, or the "not found" triple if the
+        product does not exist or its target is not visible to the user.
+    """
+    # Imported lazily so this module stays importable without Django configured.
+    from goats_tom.jdaviz_asgi import user_for_session_key  # noqa: PLC0415
+    from goats_tom.visibility import can_view_dataproduct  # noqa: PLC0415
+
+    if pk and not can_view_dataproduct(user_for_session_key(session_key), pk):
+        return None, None, NOT_FOUND_MESSAGE.format(pk=pk)
+    return _resolve_spectra(pk)
+
+
+def _resolve_spectra_timed(
+    pk: str | None, session_key: str | None
+) -> tuple[Path | None, list | None, str | None]:
+    """Run :func:`_resolve_spectra_for_session` under a timeout, degrading to a message.
 
     Failures are turned into a user-facing message instead of a broken render: the
     worker deadline expiring, SQLite refusing the read because the database is
@@ -874,7 +902,9 @@ def _resolve_spectra_timed(
     from django.db import OperationalError  # noqa: PLC0415
 
     try:
-        return _call_off_event_loop(lambda: _resolve_spectra(pk))
+        return _call_off_event_loop(
+            lambda: _resolve_spectra_for_session(pk, session_key)
+        )
     except _FuturesTimeoutError:
         logger.warning("Data resolution timed out for data product %r.", pk)
         return None, None, "Timed out loading the data product — please try again."
@@ -909,7 +939,13 @@ def Page() -> None:
 
     # Resolve the spectra (data only, no widgets) during render. This touches the
     # Django ORM and the file system, so it runs off the event loop under a timeout.
-    path, spectra, error = solara.use_memo(lambda: _resolve_spectra_timed(pk), [pk])
+    # Imported lazily so this module stays importable without Django configured.
+    from django.conf import settings  # noqa: PLC0415
+
+    session_key = (solara.lab.cookies.value or {}).get(settings.SESSION_COOKIE_NAME)
+    path, spectra, error = solara.use_memo(
+        lambda: _resolve_spectra_timed(pk, session_key), [pk, session_key]
+    )
 
     # Build the jdaviz app *after* the initial render, in a use_effect. jdaviz
     # instantiates internal Solara components (file_drop, file_browser) when its

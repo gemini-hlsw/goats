@@ -4,9 +4,9 @@ See :mod:`goats_tom.jdaviz_app` for the Solara component. :func:`init_solara`
 imports and initializes Solara as early as possible, and :func:`mount_jdaviz`
 wraps the GOATS Channels application so that requests under the ``/jdaviz``
 prefix (both HTTP and their websocket connections) are dispatched to Solara --
-gated behind an authenticated Django session -- while everything else continues
-to the Channels router unchanged. If the jdaviz/Solara stack cannot be imported,
-GOATS still boots and only the ``/jdaviz`` viewer is disabled.
+every one of them gated behind an authenticated Django user -- while everything
+else continues to the Channels router unchanged. If the jdaviz/Solara stack cannot
+be imported, GOATS still boots and only the ``/jdaviz`` viewer is disabled.
 """
 
 from __future__ import annotations
@@ -16,8 +16,9 @@ import logging
 import os
 import threading
 from typing import Any, Awaitable, Callable, MutableMapping
+from urllib.parse import parse_qs, urlencode
 
-__all__ = ["JDAVIZ_PREFIX", "init_solara", "mount_jdaviz"]
+__all__ = ["JDAVIZ_PREFIX", "init_solara", "mount_jdaviz", "user_for_session_key"]
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ JDAVIZ_PREFIX = "/jdaviz"
 #: ``<prefix>/readyz``; we rewrite the former to the latter to avoid a benign 404.
 READYZ_PROBE_PATH = JDAVIZ_PREFIX + "/solara/readyz"
 READYZ_TARGET_PATH = JDAVIZ_PREFIX + "/readyz"
+
+#: Query parameter carrying the DataProduct primary key (``/jdaviz/?dataproduct=<pk>``).
+DATAPRODUCT_PARAM = "dataproduct"
 
 #: Dotted path of the Solara component module Solara serves (the ``SOLARA_APP``).
 SOLARA_APP_MODULE = "goats_tom.jdaviz_app"
@@ -176,45 +180,103 @@ def _session_key_from_scope(scope: Scope) -> str | None:
     return morsel.value if morsel else None
 
 
-def _session_has_user(session_key: str) -> bool:
-    """Return whether ``session_key`` maps to an authenticated Django session."""
+def user_for_session_key(session_key: str | None) -> Any:
+    """Return the Django user for ``session_key``, checked as Django does.
+
+    Uses :func:`django.contrib.auth.get_user`, the function behind
+    ``AuthenticationMiddleware``, so inactive users and sessions invalidated by
+    a password change resolve to anonymous.
+
+    Parameters
+    ----------
+    session_key : str or None
+        The Django session key from the session cookie.
+
+    Returns
+    -------
+    django.contrib.auth.models.AbstractBaseUser or AnonymousUser
+        The user, or ``AnonymousUser`` if the key is missing or not valid.
+    """
     from importlib import import_module  # noqa: PLC0415
+    from types import SimpleNamespace  # noqa: PLC0415
 
     from django.conf import settings  # noqa: PLC0415
-    from django.contrib.auth import SESSION_KEY  # noqa: PLC0415
+    from django.contrib.auth import get_user  # noqa: PLC0415
+    from django.contrib.auth.models import AnonymousUser  # noqa: PLC0415
 
+    if not session_key:
+        return AnonymousUser()
     engine = import_module(settings.SESSION_ENGINE)
-    session = engine.SessionStore(session_key)
-    return session.get(SESSION_KEY) is not None
+    request = SimpleNamespace(session=engine.SessionStore(session_key))
+    return get_user(request)
 
 
-async def _is_authenticated(scope: Scope) -> bool:
-    """Return whether the request carries an authenticated Django session."""
+async def _scope_user(scope: Scope) -> Any:
+    """Return the Django user of the request, or ``None`` if there is none."""
     from asgiref.sync import sync_to_async  # noqa: PLC0415
 
     session_key = _session_key_from_scope(scope)
     if not session_key:
-        return False
+        return None
     try:
-        return await sync_to_async(_session_has_user)(session_key)
+        return await sync_to_async(user_for_session_key)(session_key)
     except Exception:
         logger.exception("Session lookup failed for a /jdaviz request")
+        return None
+
+
+async def _is_authenticated(scope: Scope) -> bool:
+    """Return whether the request carries a session of an active Django user."""
+    user = await _scope_user(scope)
+    return bool(user is not None and user.is_authenticated)
+
+
+async def _can_view_requested_product(scope: Scope, user: Any) -> bool:
+    """Return whether ``user`` may open the data product named in the query.
+
+    A request without the ``dataproduct`` parameter is allowed (Solara shows its
+    own "no data product" notice).
+    """
+    from asgiref.sync import sync_to_async  # noqa: PLC0415
+
+    query = scope.get("query_string", b"").decode("latin-1")
+    values = parse_qs(query).get(DATAPRODUCT_PARAM)
+    if not values or not values[0]:
+        return True
+    from goats_tom.visibility import can_view_dataproduct  # noqa: PLC0415
+
+    try:
+        return await sync_to_async(can_view_dataproduct)(user, values[0])
+    except Exception:
+        logger.exception("Data product check failed for a /jdaviz request")
         return False
 
 
-def _requires_auth(scope_type: str, path: str) -> bool:
-    """Return whether a ``/jdaviz`` request must be authenticated.
+async def _redirect_to_login(scope: Scope, send: Callable) -> None:
+    """Redirect (302) to the GOATS login page, returning to this URL afterwards."""
+    from django.conf import settings  # noqa: PLC0415
+    from django.contrib.auth import REDIRECT_FIELD_NAME  # noqa: PLC0415
+    from django.shortcuts import resolve_url  # noqa: PLC0415
 
-    The viewer page and every websocket (the kernel that loads the data) are
-    gated; static assets are left open so they can be cached normally.
-    """
-    if scope_type == "websocket":
-        return True
-    return path in (JDAVIZ_PREFIX, JDAVIZ_PREFIX + "/")
+    target = scope.get("path", "")
+    query = scope.get("query_string", b"").decode("latin-1")
+    if query:
+        target += "?" + query
+    location = (
+        f"{resolve_url(settings.LOGIN_URL)}?{urlencode({REDIRECT_FIELD_NAME: target})}"
+    )
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 302,
+            "headers": [(b"location", location.encode("latin-1"))],
+        }
+    )
+    await send({"type": "http.response.body", "body": b""})
 
 
 async def _deny(scope_type: str, receive: Callable, send: Callable) -> None:
-    """Reject an unauthenticated ``/jdaviz`` request (403 / websocket close)."""
+    """Reject an unauthenticated non-page ``/jdaviz`` request (403 / ws close)."""
     if scope_type == "websocket":
         await receive()  # consume websocket.connect before closing
         await send({"type": "websocket.close", "code": 4403})
@@ -231,6 +293,11 @@ async def _deny(scope_type: str, receive: Callable, send: Callable) -> None:
 
 def mount_jdaviz(channels_app: ASGIApp) -> ASGIApp:
     """Wrap ``channels_app`` so ``/jdaviz`` is served by Solara.
+
+    Every request under ``/jdaviz`` needs a logged-in user. Anonymous requests
+    to the viewer page are redirected to the login page, and a page request for
+    a data product the user cannot see goes to ``channels_app`` (GOATS's 404).
+    Other anonymous requests get a 403, or a websocket close.
 
     Parameters
     ----------
@@ -271,9 +338,18 @@ def mount_jdaviz(channels_app: ASGIApp) -> ASGIApp:
         if scope_type in ("http", "websocket"):
             path = scope.get("path", "")
             if path == JDAVIZ_PREFIX or path.startswith(JDAVIZ_PREFIX + "/"):
-                if _requires_auth(scope_type, path) and not await _is_authenticated(
-                    scope
+                if scope_type == "http" and path in (
+                    JDAVIZ_PREFIX,
+                    JDAVIZ_PREFIX + "/",
                 ):
+                    user = await _scope_user(scope)
+                    if user is None or not user.is_authenticated:
+                        await _redirect_to_login(scope, send)
+                        return
+                    if not await _can_view_requested_product(scope, user):
+                        await channels_app(scope, receive, send)
+                        return
+                elif not await _is_authenticated(scope):
                     await _deny(scope_type, receive, send)
                     return
                 forward_scope = _with_root_path(scope)

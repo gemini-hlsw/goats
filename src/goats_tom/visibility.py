@@ -11,10 +11,11 @@ re-check regardless. Target permissions are always applied, matching TOM's
 target list and detail views.
 """
 
-__all__ = ["visible_targets"]
+__all__ = ["can_view_dataproduct", "visible_targets"]
 
 import logging
 
+from tom_dataproducts.models import DataProduct
 from tom_targets.models import Target
 
 logger = logging.getLogger(__name__)
@@ -50,3 +51,18 @@ def visible_targets(user_or_request):
     from tom_targets.permissions import targets_for_user  # noqa: PLC0415
 
     return targets_for_user(user, Target.objects.all(), "view_target")
+
+
+def can_view_dataproduct(user, pk):
+    """Return whether ``user`` may view the data product ``pk``.
+
+    Notes
+    -----
+    A data product is as visible as its target. An unknown or malformed ``pk``
+    is simply not viewable, so callers cannot tell it from a hidden product.
+    """
+    try:
+        target_id = DataProduct.objects.values_list("target_id", flat=True).get(pk=pk)
+    except (DataProduct.DoesNotExist, ValueError, TypeError):
+        return False
+    return visible_targets(user).filter(pk=target_id).exists()
