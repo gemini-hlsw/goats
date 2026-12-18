@@ -1,0 +1,1 @@
+Added display of GMOS imaging on the sky
