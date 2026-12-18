@@ -29,6 +29,8 @@ from guardian.shortcuts import assign_perm
 from gwcs import coordinate_frames as cf
 from jdaviz.core.events import SnackbarMessage
 from jdaviz.utils import COMMENTCARD_KEY, PRIHDR_KEY
+from specreduce.extract import BoxcarExtract
+from specreduce.tracing import ArrayTrace
 from specutils import Spectrum
 from tom_dataproducts.models import ReducedDatum
 from tom_dataproducts.processors import (
@@ -39,7 +41,7 @@ from tom_targets.models import Target
 from goats_tom import jdaviz_app
 from goats_tom.jdaviz_app import (
     AIR_WAVELENGTH_MESSAGE,
-    APERTURE_META_KEY,
+    APERTURES_META_KEY,
     FORMAT_1D,
     FORMAT_2D,
     NOT_FOUND_MESSAGE,
@@ -101,10 +103,18 @@ APERTURE_COEFFS = (30.0, 3.0, -1.0)
 APERTURE_DOMAIN = (0.0, 199.0)
 
 
+SECOND_COEFFS = (50.0, 0.0, 0.0)
+
+
 def _aperture_hdu(
-    extver=1, columns=("number", "c0", "c1", "c2", "aper_lower", "aper_upper")
+    extver=1,
+    columns=("number", "c0", "c1", "c2", "aper_lower", "aper_upper"),
+    two=False,
 ):
-    """``APERTURE`` table with a single quadratic Chebyshev aperture (-4 / +4 px)."""
+    """``APERTURE`` table: aperture 1 on the bright ridge, optionally 2 on the faint.
+
+    Rows are written in reverse order when ``two`` so the reader has to sort them.
+    """
     values = {
         "number": [1],
         "c0": [APERTURE_COEFFS[0]],
@@ -113,6 +123,14 @@ def _aperture_hdu(
         "aper_lower": [-4.0],
         "aper_upper": [4.0],
     }
+    if two:
+        second = dict(
+            zip(
+                values,
+                (2, *SECOND_COEFFS, -3.0, 3.0),
+            )
+        )
+        values = {k: [second[k], *v] for k, v in values.items()}
     hdu = fits.BinTableHDU.from_columns(
         [fits.Column(name=name, format="D", array=values[name]) for name in columns],
         name="APERTURE",
@@ -133,16 +151,17 @@ def _ridge_image(shape=(60, 200)):
     return image + 30 * np.exp(-0.5 * ((rows - 50) / 1.5) ** 2), trace
 
 
-def _write_2d_with_aperture(path, sky=True, columns=None):
+def _write_2d_with_aperture(path, sky=True, columns=None, two=False):
     data, _ = _ridge_image()
     sci = fits.ImageHDU(
         data=data, header=_linear_wcs_header(data), name=SCIENCE_EXTENSION
     )
+    var = fits.ImageHDU(data=np.full(data.shape, 4.0), name=VARIANCE_EXTENSION)
     primary = fits.PrimaryHDU()
     if sky:
         primary.header["SKYCORR"] = "2026-01-01"
     extra = {} if columns is None else {"columns": columns}
-    fits.HDUList([primary, sci, _aperture_hdu(**extra)]).writeto(path)
+    fits.HDUList([primary, sci, var, _aperture_hdu(two=two, **extra)]).writeto(path)
 
 
 class TestQueryParam:
@@ -502,19 +521,31 @@ class TestReadDragonsSpectra:
         assert spectra[0][1].flux.ndim == 2
 
     @pytest.mark.parametrize("sky", [True, False])
-    def test_2d_sci_keeps_aperture_one_in_meta(self, tmp_path, sky):
+    def test_2d_sci_keeps_the_aperture_in_meta(self, tmp_path, sky):
         path = tmp_path / "ap.fits"
         _write_2d_with_aperture(path, sky=sky)
 
         meta = _read_dragons_spectra(path)[0][1].meta
-        assert meta[APERTURE_META_KEY] == {
-            "degree": 2,
-            "coeffs": list(APERTURE_COEFFS),
-            "domain": APERTURE_DOMAIN,
-            "lower": -4.0,
-            "upper": 4.0,
-            "sky_subtracted": sky,
-        }
+        assert meta[APERTURES_META_KEY] == [
+            {
+                "number": 1,
+                "degree": 2,
+                "coeffs": list(APERTURE_COEFFS),
+                "domain": APERTURE_DOMAIN,
+                "lower": -4.0,
+                "upper": 4.0,
+                "sky_subtracted": sky,
+            }
+        ]
+
+    def test_2d_sci_keeps_every_aperture_sorted_by_number(self, tmp_path):
+        path = tmp_path / "two.fits"
+        _write_2d_with_aperture(path, two=True)
+
+        apertures = _read_dragons_spectra(path)[0][1].meta[APERTURES_META_KEY]
+        assert [a["number"] for a in apertures] == [1, 2]
+        assert apertures[1]["coeffs"] == list(SECOND_COEFFS)
+        assert (apertures[1]["lower"], apertures[1]["upper"]) == (-3.0, 3.0)
 
     def test_1d_sci_never_gets_aperture(self, tmp_path):
         path = tmp_path / "ap1d.fits"
@@ -525,7 +556,7 @@ class TestReadDragonsSpectra:
         fits.HDUList([fits.PrimaryHDU(), sci, _aperture_hdu()]).writeto(path)
 
         meta = _read_dragons_spectra(path)[0][1].meta
-        assert APERTURE_META_KEY not in meta
+        assert APERTURES_META_KEY not in meta
 
     def test_aperture_with_other_extver_is_ignored(self, tmp_path):
         path = tmp_path / "ver.fits"
@@ -536,7 +567,7 @@ class TestReadDragonsSpectra:
         fits.HDUList([fits.PrimaryHDU(), sci, _aperture_hdu(extver=2)]).writeto(path)
 
         meta = _read_dragons_spectra(path)[0][1].meta
-        assert APERTURE_META_KEY not in meta
+        assert APERTURES_META_KEY not in meta
 
     def test_malformed_aperture_keeps_the_spectrum(self, tmp_path):
         path = tmp_path / "bad.fits"
@@ -544,7 +575,7 @@ class TestReadDragonsSpectra:
 
         spectra = _read_dragons_spectra(path)
         assert spectra is not None
-        assert APERTURE_META_KEY not in spectra[0][1].meta
+        assert APERTURES_META_KEY not in spectra[0][1].meta
 
     def test_aperture_survives_display_axis_conversion(self, tmp_path):
         path = tmp_path / "disp.fits"
@@ -552,7 +583,7 @@ class TestReadDragonsSpectra:
 
         spectrum = _read_dragons_spectra(path)[0][1]
         converted = _with_display_spectral_axis(spectrum)
-        assert converted.meta[APERTURE_META_KEY] == spectrum.meta[APERTURE_META_KEY]
+        assert converted.meta[APERTURES_META_KEY] == spectrum.meta[APERTURES_META_KEY]
 
     def test_unreadable_sci_extension_is_skipped(self, tmp_path, monkeypatch):
         path = tmp_path / "multi.fits"
@@ -1082,29 +1113,114 @@ class TestWithDisplaySpectralAxis:
         assert _with_display_spectral_axis(spectrum) is spectrum
 
 
+def _boxcar_reference(spectrum, aperture):
+    """Direct specreduce boxcar of ``spectrum`` along ``aperture`` (DRAGONS' trace)."""
+    pixels = np.arange(spectrum.flux.shape[-1])
+    positions = _dragons_trace(aperture)(pixels)
+    trace = ArrayTrace(spectrum, positions)
+    return BoxcarExtract(
+        spectrum, trace, width=aperture["upper"] - aperture["lower"]
+    ).spectrum
+
+
+def _dragons_trace(aperture):
+    model = models.Chebyshev1D(
+        aperture["degree"],
+        domain=aperture["domain"],
+        **{f"c{i}": c for i, c in enumerate(aperture["coeffs"])},
+    )
+    return lambda x: model(x) + (aperture["lower"] + aperture["upper"]) / 2
+
+
 class TestSeedDragonsExtraction:
     LABEL = "ridge"
 
-    def _build(self, tmp_path, sky):
+    def _build(self, tmp_path, sky, two=False):
         path = tmp_path / f"{self.LABEL}.fits"
-        _write_2d_with_aperture(path, sky=sky)
+        _write_2d_with_aperture(path, sky=sky, two=two)
         spectra = _read_dragons_spectra(path)
-        return _build_specviz(path, spectra)
+        return _build_specviz(path, spectra), spectra
 
-    @pytest.mark.parametrize("sky", [True, False])
-    def test_plugin_is_configured_and_1d_follows_the_bright_ridge(self, tmp_path, sky):
-        viz, load_error = self._build(tmp_path, sky)
+    def _labels(self, viz):
+        return [data.label for data in viz._app.data_collection]
+
+    def test_sky_subtracted_loads_one_1d_per_aperture(self, tmp_path):
+        (viz, load_error), spectra = self._build(tmp_path, True, two=True)
         assert load_error is None
 
-        labels = [data.label for data in viz._app.data_collection]
-        assert labels == [self.LABEL, f"{self.LABEL} (auto-ext)"]
+        labels = self._labels(viz)
+        assert labels == [
+            self.LABEL,
+            f"{self.LABEL} (aperture 1)",
+            f"{self.LABEL} (aperture 2)",
+        ]
+        spectrum = spectra[0][1]
+        for aperture in spectrum.meta[APERTURES_META_KEY]:
+            number = aperture["number"]
+            loaded = viz._app.data_collection[
+                f"{self.LABEL} (aperture {number})"
+            ].get_object()
+            expected = _boxcar_reference(spectrum, aperture)
+            assert loaded.flux.value == pytest.approx(expected.flux.value)
+            assert loaded.uncertainty is not None
+            assert APERTURES_META_KEY not in loaded.meta
+        # Aperture 1 sits on the bright ridge (~376), aperture 2 on the faint one.
+        first = viz._app.data_collection[f"{self.LABEL} (aperture 1)"].get_object()
+        second = viz._app.data_collection[f"{self.LABEL} (aperture 2)"].get_object()
+        assert np.all(first.flux.value[50:150] > 300)
+        assert np.all(second.flux.value[50:150] < 150)
+
+    def test_sky_subtracted_seeds_the_plugin_without_extracting(self, tmp_path):
+        (viz, _), spectra = self._build(tmp_path, True, two=True)
+
         plugin = viz.plugins["2D Spectral Extraction"]
         assert plugin.trace_type.selected == "Chebyshev"
         assert plugin.trace_order == 2
+        assert plugin.trace_dataset.selected == self.LABEL
+        assert plugin.trace_window == 4
         assert plugin.ext_type.selected == "Boxcar"
         assert plugin.ext_width == pytest.approx(8.0)
-        expected = self.LABEL if sky else "From Plugin"
-        assert plugin.ext_dataset.selected == expected
+        assert plugin.ext_dataset.selected == self.LABEL
+        _, trace = _ridge_image()
+        assert plugin.trace_pixel == pytest.approx(float(trace(99.5)))
+        assert not any("auto-ext" in label for label in self._labels(viz))
+
+    def test_the_1d_viewer_shows_every_aperture(self, tmp_path):
+        (viz, _), _ = self._build(tmp_path, True, two=True)
+
+        viewer = viz._app.get_viewer("1D Spectrum")
+        shown = {layer.layer.label for layer in viewer.layers}
+        assert {f"{self.LABEL} (aperture 1)", f"{self.LABEL} (aperture 2)"} <= shown
+
+    def test_a_failing_aperture_is_skipped(self, tmp_path, monkeypatch, caplog):
+        real = jdaviz_app._extract_dragons_aperture
+
+        def flaky(spectrum, aperture):
+            if aperture["number"] == 1:
+                raise RuntimeError("boom")
+            return real(spectrum, aperture)
+
+        monkeypatch.setattr(jdaviz_app, "_extract_dragons_aperture", flaky)
+        with caplog.at_level("INFO", logger=jdaviz_app.logger.name):
+            (viz, load_error), _ = self._build(tmp_path, True, two=True)
+
+        assert load_error is None
+        assert self._labels(viz) == [self.LABEL, f"{self.LABEL} (aperture 2)"]
+        assert "Could not extract aperture 1" in caplog.text
+
+    @pytest.mark.parametrize("two", [False, True])
+    def test_not_sky_subtracted_replaces_the_auto_extraction(self, tmp_path, two):
+        (viz, load_error), _ = self._build(tmp_path, False, two=two)
+        assert load_error is None
+
+        assert self._labels(viz) == [self.LABEL, f"{self.LABEL} (auto-ext)"]
+        plugin = viz.plugins["2D Spectral Extraction"]
+        assert plugin.trace_type.selected == "Chebyshev"
+        assert plugin.trace_order == 2
+        assert plugin.trace_window == 4
+        assert plugin.ext_type.selected == "Boxcar"
+        assert plugin.ext_width == pytest.approx(8.0)
+        assert plugin.ext_dataset.selected == "From Plugin"
 
         flux = viz._app.data_collection[f"{self.LABEL} (auto-ext)"].get_object().flux
         # Gaussian (A=100, sigma=1.5) sums to ~376; the fainter ridge would give ~113.
@@ -1112,22 +1228,27 @@ class TestSeedDragonsExtraction:
         assert np.all(middle > 300)
         assert np.all(middle < 420)
 
-    def test_trace_pixel_is_the_aperture_centre_at_mid_domain(self, tmp_path):
-        viz, _ = self._build(tmp_path, True)
-        _, trace = _ridge_image()
-        plugin = viz.plugins["2D Spectral Extraction"]
-        assert plugin.trace_pixel == pytest.approx(float(trace(99.5)))
-        assert plugin.trace_window == 8
-
-    def test_failure_keeps_jdaviz_auto_extraction(self, tmp_path, monkeypatch):
+    def test_seeding_failure_keeps_jdaviz_auto_extraction(self, tmp_path, monkeypatch):
         def boom(*args, **kwargs):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(jdaviz_app, "_seed_dragons_extraction", boom)
-        viz, load_error = self._build(tmp_path, True)
+        monkeypatch.setattr(jdaviz_app, "_seed_extraction_plugin", boom)
+        (viz, load_error), _ = self._build(tmp_path, False)
         assert load_error is None
-        labels = [data.label for data in viz._app.data_collection]
-        assert labels == [self.LABEL, f"{self.LABEL} (auto-ext)"]
+        assert self._labels(viz) == [self.LABEL, f"{self.LABEL} (auto-ext)"]
+        assert viz.plugins["2D Spectral Extraction"].trace_type.selected == "Flat"
+
+    def test_without_aperture_jdaviz_auto_extracts(self, tmp_path):
+        path = tmp_path / "plain.fits"
+        data, _ = _ridge_image()
+        sci = fits.ImageHDU(
+            data=data, header=_linear_wcs_header(data), name=SCIENCE_EXTENSION
+        )
+        fits.HDUList([fits.PrimaryHDU(), sci]).writeto(path)
+
+        viz, load_error = _build_specviz(path, _read_dragons_spectra(path))
+        assert load_error is None
+        assert self._labels(viz) == ["plain", "plain (auto-ext)"]
         assert viz.plugins["2D Spectral Extraction"].trace_type.selected == "Flat"
 
 
