@@ -6,25 +6,34 @@ constructed here; ``init_solara`` is stubbed so the dispatcher can be exercised
 in isolation.
 """
 
+import http.cookies
+import logging
+import os
+import sys
+import types
+
 import pytest
+from django.contrib.auth.hashers import make_password
+from django.contrib.auth.models import User
+from django.test import Client
 
 from goats_tom import jdaviz_asgi
 from goats_tom.jdaviz_asgi import (
     JDAVIZ_PREFIX,
-    SOLARA_APP_MODULE,
-    WEBSOCKET_MAX_MESSAGE_SIZE,
     READYZ_PROBE_PATH,
     READYZ_TARGET_PATH,
+    SOLARA_APP_MODULE,
+    WEBSOCKET_MAX_MESSAGE_SIZE,
     _deny,
     _is_authenticated,
     _quiet_jdaviz_logging,
     _raise_daphne_ws_message_limit,
-    _requires_auth,
-    _session_has_user,
     _session_key_from_scope,
     init_solara,
     mount_jdaviz,
+    user_for_session_key,
 )
+from goats_tom.tests.factories import UserFactory
 
 
 def _http_scope(path, cookie=None):
@@ -50,22 +59,6 @@ class _Recorder:
         return {"type": "websocket.connect"}
 
 
-
-class TestRequiresAuth:
-    def test_websocket_always_requires_auth(self):
-        assert _requires_auth("websocket", JDAVIZ_PREFIX + "/anything") is True
-
-    def test_viewer_page_requires_auth(self):
-        assert _requires_auth("http", JDAVIZ_PREFIX) is True
-
-    def test_viewer_page_with_trailing_slash_requires_auth(self):
-        assert _requires_auth("http", JDAVIZ_PREFIX + "/") is True
-
-    def test_static_asset_is_open(self):
-        assert _requires_auth("http", JDAVIZ_PREFIX + "/static/app.js") is False
-
-
-
 class TestSessionKeyFromScope:
     def test_no_cookie_header_returns_none(self):
         assert _session_key_from_scope(_http_scope(JDAVIZ_PREFIX)) is None
@@ -85,8 +78,6 @@ class TestSessionKeyFromScope:
         assert _session_key_from_scope(scope) == "abc123"
 
     def test_cookie_parse_error_returns_none(self, monkeypatch):
-        import http.cookies
-
         class ExplodingCookie(http.cookies.SimpleCookie):
             def load(self, rawdata):
                 raise http.cookies.CookieError("bad cookie")
@@ -96,36 +87,39 @@ class TestSessionKeyFromScope:
         assert _session_key_from_scope(scope) is None
 
 
-
-class TestSessionHasUser:
+class TestUserForSessionKey:
     @staticmethod
-    def _session_store():
-        from importlib import import_module
-
-        from django.conf import settings
-
-        return import_module(settings.SESSION_ENGINE).SessionStore
+    def _login(user):
+        client = Client()
+        client.force_login(user)
+        return client.session.session_key
 
     @pytest.mark.django_db
-    def test_session_with_user_is_true(self):
-        from django.contrib.auth import SESSION_KEY
-
-        session = self._session_store()()
-        session[SESSION_KEY] = "1"
-        session.create()
-        assert _session_has_user(session.session_key) is True
+    def test_active_user_session_returns_user(self):
+        user = UserFactory()
+        assert user_for_session_key(self._login(user)) == user
 
     @pytest.mark.django_db
-    def test_session_without_user_is_false(self):
-        session = self._session_store()()
-        session["something-else"] = "x"
-        session.create()
-        assert _session_has_user(session.session_key) is False
+    @pytest.mark.parametrize("key", [None, "", "does-not-exist"])
+    def test_missing_or_unknown_key_is_anonymous(self, key):
+        assert not user_for_session_key(key).is_authenticated
 
     @pytest.mark.django_db
-    def test_unknown_session_key_is_false(self):
-        assert _session_has_user("does-not-exist") is False
+    def test_inactive_user_is_anonymous(self):
+        user = UserFactory()
+        key = self._login(user)
+        user.is_active = False
+        user.save()
+        assert not user_for_session_key(key).is_authenticated
 
+    @pytest.mark.django_db
+    def test_password_change_invalidates_session(self):
+        user = UserFactory()
+        key = self._login(user)
+        # A queryset update: TOM's password-change signal on save() needs a
+        # logged-in request that this test does not have.
+        User.objects.filter(pk=user.pk).update(password=make_password("a-new-pw"))
+        assert not user_for_session_key(key).is_authenticated
 
 
 class TestDeny:
@@ -157,13 +151,21 @@ class TestIsAuthenticated:
     @pytest.mark.asyncio()
     async def test_valid_session_with_user_is_authenticated(self, monkeypatch):
         monkeypatch.setattr(jdaviz_asgi, "_session_key_from_scope", lambda scope: "k")
-        monkeypatch.setattr(jdaviz_asgi, "_session_has_user", lambda key: True)
+        monkeypatch.setattr(
+            jdaviz_asgi,
+            "user_for_session_key",
+            lambda key: types.SimpleNamespace(is_authenticated=True),
+        )
         assert await _is_authenticated({}) is True
 
     @pytest.mark.asyncio()
     async def test_session_without_user_is_unauthenticated(self, monkeypatch):
         monkeypatch.setattr(jdaviz_asgi, "_session_key_from_scope", lambda scope: "k")
-        monkeypatch.setattr(jdaviz_asgi, "_session_has_user", lambda key: False)
+        monkeypatch.setattr(
+            jdaviz_asgi,
+            "user_for_session_key",
+            lambda key: types.SimpleNamespace(is_authenticated=False),
+        )
         assert await _is_authenticated({}) is False
 
     @pytest.mark.asyncio()
@@ -172,7 +174,7 @@ class TestIsAuthenticated:
             raise RuntimeError("db down")
 
         monkeypatch.setattr(jdaviz_asgi, "_session_key_from_scope", lambda scope: "k")
-        monkeypatch.setattr(jdaviz_asgi, "_session_has_user", boom)
+        monkeypatch.setattr(jdaviz_asgi, "user_for_session_key", boom)
         assert await _is_authenticated({}) is False
 
 
@@ -213,10 +215,6 @@ class TestInitSolara:
         assert init_solara() is None
 
     def test_successful_initialization_returns_app_and_sets_env(self, monkeypatch):
-        import os
-        import sys
-        import types
-
         # Fake the solara.server.starlette module chain so no real Solara
         # (kernel manager, asset proxy, ...) is started by the import.
         sentinel = object()
@@ -255,8 +253,6 @@ class TestRaiseDaphneWsMessageLimit:
     @pytest.fixture()
     def fake_daphne(self, monkeypatch):
         """Install a fake ``daphne.server`` so the real class is never patched."""
-        import sys
-        import types
 
         server_mod = types.ModuleType("daphne.server")
 
@@ -291,13 +287,10 @@ class TestRaiseDaphneWsMessageLimit:
         assert fake_daphne.Server.__init__ is patched_init
 
     def test_missing_daphne_is_noop(self, monkeypatch):
-        import sys
-
         # A None entry in sys.modules makes ``import daphne.server`` raise.
         monkeypatch.setitem(sys.modules, "daphne", None)
         monkeypatch.setitem(sys.modules, "daphne.server", None)
         _raise_daphne_ws_message_limit()
-
 
 
 class TestMountJdaviz:
@@ -341,15 +334,23 @@ class TestMountJdaviz:
         assert len(channels.calls) == 1
         assert solara.calls == []
 
+    @staticmethod
+    def _patch_user(monkeypatch, user, allowed=True):
+        """Stub the session user and the data product check."""
+
+        async def scope_user(scope):
+            return user
+
+        monkeypatch.setattr(jdaviz_asgi, "_scope_user", scope_user)
+        monkeypatch.setattr(
+            "goats_tom.visibility.can_view_dataproduct", lambda u, pk: allowed
+        )
+
     @pytest.mark.asyncio()
     async def test_authenticated_viewer_request_goes_to_solara(self, monkeypatch):
         solara = self._solara_app()
         monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
-
-        async def authed(scope):
-            return True
-
-        monkeypatch.setattr(jdaviz_asgi, "_is_authenticated", authed)
+        self._patch_user(monkeypatch, types.SimpleNamespace(is_authenticated=True))
         channels = self._channels_app()
         app = mount_jdaviz(channels)
 
@@ -364,21 +365,81 @@ class TestMountJdaviz:
         assert forwarded["path"] == JDAVIZ_PREFIX
 
     @pytest.mark.asyncio()
-    async def test_unauthenticated_viewer_request_is_denied(self, monkeypatch):
+    async def test_allowed_dataproduct_goes_to_solara(self, monkeypatch):
         solara = self._solara_app()
         monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
+        self._patch_user(monkeypatch, types.SimpleNamespace(is_authenticated=True))
+        channels = self._channels_app()
+        app = mount_jdaviz(channels)
 
-        async def not_authed(scope):
-            return False
+        scope = _http_scope(JDAVIZ_PREFIX + "/")
+        scope["query_string"] = b"dataproduct=62"
+        await app(scope, _Recorder().receive, _Recorder().send)
 
-        monkeypatch.setattr(jdaviz_asgi, "_is_authenticated", not_authed)
+        assert len(solara.calls) == 1
+        assert channels.calls == []
+
+    @pytest.mark.asyncio()
+    async def test_hidden_dataproduct_goes_to_channels(self, monkeypatch):
+        solara = self._solara_app()
+        monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
+        self._patch_user(
+            monkeypatch, types.SimpleNamespace(is_authenticated=True), allowed=False
+        )
+        channels = self._channels_app()
+        app = mount_jdaviz(channels)
+
+        scope = _http_scope(JDAVIZ_PREFIX + "/")
+        scope["query_string"] = b"dataproduct=62"
+        await app(scope, _Recorder().receive, _Recorder().send)
+
+        assert solara.calls == []
+        assert len(channels.calls) == 1
+
+    @pytest.mark.asyncio()
+    async def test_unauthenticated_page_redirects_to_login(self, monkeypatch):
+        solara = self._solara_app()
+        monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
+        self._patch_user(monkeypatch, None)
+        app = mount_jdaviz(self._channels_app())
+
+        rec = _Recorder()
+        scope = _http_scope(JDAVIZ_PREFIX + "/")
+        scope["query_string"] = b"dataproduct=62&_=123"
+        await app(scope, rec.receive, rec.send)
+
+        assert solara.calls == []
+        assert rec.sent[0]["status"] == 302
+        assert dict(rec.sent[0]["headers"])[b"location"] == (
+            b"/accounts/login/?next=%2Fjdaviz%2F%3Fdataproduct%3D62%26_%3D123"
+        )
+
+    @pytest.mark.asyncio()
+    async def test_unauthenticated_page_without_query_redirects(self, monkeypatch):
+        solara = self._solara_app()
+        monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
+        self._patch_user(monkeypatch, None)
         app = mount_jdaviz(self._channels_app())
 
         rec = _Recorder()
         await app(_http_scope(JDAVIZ_PREFIX), rec.receive, rec.send)
 
-        assert solara.calls == []
+        assert dict(rec.sent[0]["headers"])[b"location"] == (
+            b"/accounts/login/?next=%2Fjdaviz"
+        )
+
+    @pytest.mark.asyncio()
+    async def test_unauthenticated_asset_keeps_403_text(self, monkeypatch):
+        solara = self._solara_app()
+        monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
+        self._patch_user(monkeypatch, None)
+        app = mount_jdaviz(self._channels_app())
+
+        rec = _Recorder()
+        await app(_http_scope(JDAVIZ_PREFIX + "/static/a.js"), rec.receive, rec.send)
+
         assert rec.sent[0]["status"] == 403
+        assert b"Forbidden: please log in." in rec.sent[1]["body"]
 
     @pytest.mark.asyncio()
     async def test_unauthenticated_websocket_is_denied(self, monkeypatch):
@@ -399,14 +460,39 @@ class TestMountJdaviz:
         assert rec.sent == [{"type": "websocket.close", "code": 4403}]
 
     @pytest.mark.asyncio()
-    async def test_open_static_asset_skips_auth(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "path",
+        [
+            JDAVIZ_PREFIX + "/resourcez",
+            JDAVIZ_PREFIX + "/static/app.js",
+            JDAVIZ_PREFIX + "/_solara/api/close/x",
+        ],
+    )
+    async def test_other_http_paths_are_denied_without_login(self, monkeypatch, path):
         solara = self._solara_app()
         monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
 
-        async def fail(scope):
-            raise AssertionError("auth must not be checked for static assets")
+        async def not_authed(scope):
+            return False
 
-        monkeypatch.setattr(jdaviz_asgi, "_is_authenticated", fail)
+        monkeypatch.setattr(jdaviz_asgi, "_is_authenticated", not_authed)
+        app = mount_jdaviz(self._channels_app())
+
+        rec = _Recorder()
+        await app(_http_scope(path), rec.receive, rec.send)
+
+        assert solara.calls == []
+        assert rec.sent[0]["status"] == 403
+
+    @pytest.mark.asyncio()
+    async def test_static_asset_is_served_with_login(self, monkeypatch):
+        solara = self._solara_app()
+        monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
+
+        async def authed(scope):
+            return True
+
+        monkeypatch.setattr(jdaviz_asgi, "_is_authenticated", authed)
         app = mount_jdaviz(self._channels_app())
 
         rec = _Recorder()
@@ -418,6 +504,11 @@ class TestMountJdaviz:
     async def test_readyz_probe_path_is_rewritten(self, monkeypatch):
         solara = self._solara_app()
         monkeypatch.setattr(jdaviz_asgi, "init_solara", lambda: solara)
+
+        async def authed(scope):
+            return True
+
+        monkeypatch.setattr(jdaviz_asgi, "_is_authenticated", authed)
         app = mount_jdaviz(self._channels_app())
 
         rec = _Recorder()
@@ -428,10 +519,7 @@ class TestMountJdaviz:
         assert forwarded["raw_path"] == READYZ_TARGET_PATH.encode()
 
 
-
 def test_quiet_jdaviz_logging_raises_levels_to_warning():
-    import logging
-
     saved = {name: logging.getLogger(name).level for name in jdaviz_asgi.NOISY_LOGGERS}
     try:
         for name in jdaviz_asgi.NOISY_LOGGERS:

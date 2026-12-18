@@ -24,7 +24,8 @@ from astropy.modeling import models
 from astropy.nddata import StdDevUncertainty
 from astropy.wcs import WCS
 from django.db import connections
-from django.test import override_settings
+from django.test import Client, override_settings
+from guardian.shortcuts import assign_perm
 from gwcs import coordinate_frames as cf
 from jdaviz.core.events import SnackbarMessage
 from jdaviz.utils import COMMENTCARD_KEY, PRIHDR_KEY
@@ -33,6 +34,7 @@ from tom_dataproducts.models import ReducedDatum
 from tom_dataproducts.processors import (
     spectroscopy_processor as tom_spectroscopy_processor,
 )
+from tom_targets.models import Target
 
 from goats_tom import jdaviz_app
 from goats_tom.jdaviz_app import (
@@ -40,6 +42,7 @@ from goats_tom.jdaviz_app import (
     APERTURE_META_KEY,
     FORMAT_1D,
     FORMAT_2D,
+    NOT_FOUND_MESSAGE,
     OPEN_FAILED_MESSAGE,
     QUALITY_EXTENSION,
     SCIENCE_EXTENSION,
@@ -54,12 +57,13 @@ from goats_tom.jdaviz_app import (
     _read_dragons_spectra,
     _read_processor_spectra,
     _resolve_spectra,
+    _resolve_spectra_for_session,
     _resolve_spectra_timed,
     _spectra_are_2d,
     _widget,
     _with_display_spectral_axis,
 )
-from goats_tom.tests.factories import DataProductFactory
+from goats_tom.tests.factories import DataProductFactory, UserFactory
 
 GOATS_PROCESSOR = "goats_tom.processors.spectroscopy_processor.SpectroscopyProcessor"
 
@@ -752,6 +756,83 @@ class TestResolveSpectra:
         assert spectra[0][0] == path.stem
 
 
+def _login_key(user):
+    """Log ``user`` in with the test client and return the session key."""
+    client = Client()
+    client.force_login(user)
+    return client.session.session_key
+
+
+def _viewer(dataproduct):
+    """A user allowed to view ``dataproduct``'s target."""
+    user = UserFactory()
+    assign_perm("tom_targets.view_target", user, dataproduct.target)
+    return user
+
+
+class TestResolveSpectraForSession:
+    SENTINEL = (Path("/x"), None, None)
+
+    @pytest.fixture(autouse=True)
+    def _stub(self, monkeypatch):
+        monkeypatch.setattr(jdaviz_app, "_resolve_spectra", lambda pk: self.SENTINEL)
+
+    @pytest.mark.django_db
+    def test_superuser_opens_private_target(self):
+        dp = DataProductFactory()
+        key = _login_key(UserFactory(is_superuser=True))
+        assert _resolve_spectra_for_session(str(dp.pk), key) == self.SENTINEL
+
+    @pytest.mark.django_db
+    def test_user_without_permission_gets_not_found(self):
+        dp = DataProductFactory()
+        key = _login_key(UserFactory())
+        assert _resolve_spectra_for_session(str(dp.pk), key) == (
+            None,
+            None,
+            NOT_FOUND_MESSAGE.format(pk=str(dp.pk)),
+        )
+
+    @pytest.mark.django_db
+    def test_user_with_view_permission_is_allowed(self):
+        dp = DataProductFactory()
+        key = _login_key(_viewer(dp))
+        assert _resolve_spectra_for_session(str(dp.pk), key) == self.SENTINEL
+
+    @pytest.mark.django_db
+    def test_public_target_is_allowed_without_permission(self):
+        dp = DataProductFactory()
+        dp.target.permissions = Target.Permissions.PUBLIC
+        dp.target.save()
+        key = _login_key(UserFactory())
+        assert _resolve_spectra_for_session(str(dp.pk), key) == self.SENTINEL
+
+    @pytest.mark.django_db
+    def test_unknown_pk_has_same_message_as_forbidden(self):
+        dp = DataProductFactory()
+        key = _login_key(UserFactory())
+        forbidden = _resolve_spectra_for_session(str(dp.pk), key)
+        missing = _resolve_spectra_for_session(str(dp.pk + 1000), key)
+        assert forbidden[2] == NOT_FOUND_MESSAGE.format(pk=str(dp.pk))
+        assert missing[2] == NOT_FOUND_MESSAGE.format(pk=str(dp.pk + 1000))
+        assert forbidden[2].replace(str(dp.pk), "N") == missing[2].replace(
+            str(dp.pk + 1000), "N"
+        )
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("key", [None, "does-not-exist"])
+    def test_no_session_is_not_found(self, key):
+        dp = DataProductFactory()
+        assert _resolve_spectra_for_session(str(dp.pk), key)[2] == (
+            NOT_FOUND_MESSAGE.format(pk=str(dp.pk))
+        )
+
+    @pytest.mark.django_db
+    def test_no_pk_keeps_no_pk_result(self, monkeypatch):
+        monkeypatch.undo()
+        assert _resolve_spectra_for_session(None, None) == (None, None, None)
+
+
 class TestMessages:
     def test_unsupported_message(self):
         assert UNSUPPORTED_MESSAGE == (
@@ -768,12 +849,12 @@ class TestMessages:
 
 class TestResolveSpectraTimed:
     def test_unexpected_error_returns_open_failed_and_logs(self, monkeypatch, caplog):
-        def boom(pk):
+        def boom(pk, session_key):
             raise RuntimeError("boom")
 
-        monkeypatch.setattr(jdaviz_app, "_resolve_spectra", boom)
+        monkeypatch.setattr(jdaviz_app, "_resolve_spectra_for_session", boom)
         with caplog.at_level("ERROR", logger=jdaviz_app.logger.name):
-            result = _resolve_spectra_timed("1")
+            result = _resolve_spectra_timed("1", None)
         assert result == (None, None, OPEN_FAILED_MESSAGE)
         assert any(r.levelname == "ERROR" for r in caplog.records)
 
@@ -781,6 +862,7 @@ class TestResolveSpectraTimed:
     @pytest.mark.django_db(transaction=True)
     def test_unreadable_folder_returns_open_failed(self, monkeypatch):
         dp = DataProductFactory()
+        key = _login_key(_viewer(dp))
         target = Path(dp.data.path)
         real_exists = Path.exists
 
@@ -790,7 +872,21 @@ class TestResolveSpectraTimed:
             return real_exists(self)
 
         monkeypatch.setattr(Path, "exists", exists)
-        assert _resolve_spectra_timed(str(dp.pk)) == (None, None, OPEN_FAILED_MESSAGE)
+        assert _resolve_spectra_timed(str(dp.pk), key) == (
+            None,
+            None,
+            OPEN_FAILED_MESSAGE,
+        )
+
+    @pytest.mark.django_db(transaction=True)
+    def test_hidden_product_is_not_found_end_to_end(self):
+        dp = DataProductFactory()
+        key = _login_key(UserFactory())
+        assert _resolve_spectra_timed(str(dp.pk), key) == (
+            None,
+            None,
+            NOT_FOUND_MESSAGE.format(pk=str(dp.pk)),
+        )
 
 
 class TestBuildViewer:
