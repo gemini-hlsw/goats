@@ -290,10 +290,14 @@ class Lookups {
 
   /**
    * GMOS' three Hamamatsu CCDs along the spectrum, and the gap between two of
-   * them, in unbinned pixels (DRAGONS, `tile_gaps`).
+   * them, in unbinned pixels (DRAGONS, `tile_gaps`), and the size of a pixel on
+   * the sky in arcseconds.
    */
-  static gmosNorthCcds = { chip: 2048, gap: 67 };
-  static gmosSouthCcds = { chip: 2048, gap: 61 };
+  static gmosNorthCcds = { chip: 2048, gap: 67, pixelScale: 0.0807 };
+  static gmosSouthCcds = { chip: 2048, gap: 61, pixelScale: 0.08 };
+
+  /** The side of GMOS' square imaging field of view, in arcseconds (5.5′). */
+  static gmosImagingFieldSize = 330;
 
   /** Short names, as Explore shows them in its configuration tables. */
   static instrumentShortName = {

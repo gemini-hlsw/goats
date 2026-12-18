@@ -1922,6 +1922,11 @@ test("a long slit observation shows its slit on the sky, beside the position ang
   const angle = document.getElementById("posAngleConstraintAngleInput");
 
   expect(sky.col.previousElementSibling.contains(angle)).toBe(true);
+  // Alone on a line: the pair is one row in a full-width column of the section.
+  const pair = sky.col.parentElement;
+  expect(pair.classList.contains("row")).toBe(true);
+  expect(pair.parentElement.classList.contains("col-12")).toBe(true);
+  expect(pair.parentElement.parentElement.classList.contains("row")).toBe(true);
   expect(sky.svg.querySelectorAll(".gpp-sky-dot")).toHaveLength(3);
 
   change(document.getElementById("posAngleConstraintModeSelect"), "FIXED");
@@ -1954,14 +1959,155 @@ test("the sky shows a dot for each spatial offset, added or removed", async () =
   expect(dots()).toHaveLength(4);
 });
 
-test("an imaging observation has no slit to show on the sky", async () => {
+/** An existing imaging observation of a sidereal target, at GMOS `site`. */
+async function renderImagingSky(site = "North") {
   const window = buildWindow();
   new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
-    observation: observationIn("GMOS_NORTH_IMAGING"),
+    observation: {
+      id: "o-1",
+      priority: "MEDIUM",
+      schedulingConstraints: { tooActivation: "NONE", schedulingMode: "UNCONSTRAINED" },
+      program: { allocations: [], timeCharge: [] },
+      targetEnvironment: {
+        firstScienceTarget: {
+          sidereal: { ra: { hms: "10:00:00.000" }, dec: { dms: "+20:00:00.00" } },
+          sourceProfile: {
+            point: { bandNormalized: { sed: { blackBodyTempK: 6000 }, brightnesses: [] } },
+          },
+        },
+      },
+      observingMode: {
+        instrument: `GMOS_${site.toUpperCase()}`,
+        mode: `GMOS_${site.toUpperCase()}_IMAGING`,
+        [`gmos${site}Imaging`]: { filters: [{ filter: "G_PRIME" }, { filter: "R_PRIME" }] },
+      },
+    },
     fieldOptions: await enumFieldOptions(window),
   });
+  return window.document;
+}
 
-  expect(figure(window.document, "On the sky")).toBeUndefined();
+/** The gap strips of the sky, as their centre and width in its drawing's pixels. */
+const gaps = (document) =>
+  [...figure(document, "On the sky").svg.querySelectorAll(".gpp-sky-gap")].map((rect) => {
+    const width = Number(rect.getAttribute("width"));
+    return { width, centre: Number(rect.getAttribute("x")) + width / 2 };
+  });
+
+test("an imaging observation shows its field on the sky, beside the position angle", async () => {
+  const document = await renderImagingSky();
+  const sky = figure(document, "On the sky");
+  const angle = document.getElementById("posAngleConstraintAngleInput");
+
+  expect(sky.col.previousElementSibling.contains(angle)).toBe(true);
+  // Alone on a line: the pair is one row in a full-width column of the section.
+  const pair = sky.col.parentElement;
+  expect(pair.classList.contains("row")).toBe(true);
+  expect(pair.parentElement.classList.contains("col-12")).toBe(true);
+  expect(pair.parentElement.parentElement.classList.contains("row")).toBe(true);
+  expect(sky.svg.querySelectorAll(".gpp-sky-gap")).toHaveLength(2);
+  expect(sky.svg.querySelectorAll("rect.gpp-sky-field")).toHaveLength(1);
+
+  change(document.getElementById("posAngleConstraintModeSelect"), "FIXED");
+  change(angle, "30");
+  expect(figure(document, "On the sky").svg.querySelector("[transform]").getAttribute("transform"))
+    .toBe("rotate(-30 100 100)");
+});
+
+test("a new imaging ToO has the Instrument and the Filter on a row, then the angle and the sky on their own", async () => {
+  const { window } = await newImagingToO();
+  const document = window.document;
+  const instrument = document.getElementById("instrumentInput").closest('[class*="col-"]');
+  const sky = figure(document, "On the sky");
+  const angle = document.getElementById("posAngleConstraintAngleInput");
+  const filter = [...document.querySelectorAll("label.form-label")].find(
+    (label) => label.textContent.trim() === "Filter",
+  );
+
+  expect(instrument.classList.contains("col-12")).toBe(false);
+  expect(instrument.nextElementSibling.contains(filter)).toBe(true);
+  expect(instrument.classList.contains("col-md-6")).toBe(true);
+  expect(instrument.nextElementSibling.classList.contains("col-md-6")).toBe(true);
+  const pair = sky.col.parentElement;
+  expect(pair.parentElement.classList.contains("col-12")).toBe(true);
+  expect(pair.contains(angle)).toBe(true);
+  expect(instrument.compareDocumentPosition(pair) & window.Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+});
+
+test("the gaps on the sky are at least 2 px wide and centred on GMOS North's and South's CCD gaps", async () => {
+  const north = gaps(await renderImagingSky("North"));
+  const south = gaps(await renderImagingSky("South"));
+  const scale = 84 / (165 * Math.SQRT2 * 1.05 + 1);
+
+  for (const [drawn, { chip, gap, pixelScale }] of [
+    [north, { chip: 2048, gap: 67, pixelScale: 0.0807 }],
+    [south, { chip: 2048, gap: 61, pixelScale: 0.08 }],
+  ]) {
+    const centre = ((chip * pixelScale) / 2 + (gap * pixelScale) / 2) * scale;
+    expect(drawn[0].width).toBeCloseTo(Math.max(2, gap * pixelScale * scale), 5);
+    expect(drawn[1].width).toBeCloseTo(drawn[0].width, 5);
+    expect(drawn[1].centre).toBeCloseTo(100 + centre, 5);
+    expect(drawn[0].centre).toBeCloseTo(100 - centre, 5);
+  }
+  expect(north[1].centre).not.toBeCloseTo(south[1].centre, 3);
+});
+
+test("the sky image of an imaging observation spans its whole field, turned or not", async () => {
+  const document = await renderImagingSky();
+  const fov = Number(
+    new URL(document.querySelector(".gpp-sky-photo").getAttribute("src")).searchParams.get("fov"),
+  );
+
+  // The field's diagonal is 466 arcseconds, 0.13 degrees.
+  expect(fov).toBeGreaterThan(0.13);
+  expect(fov).toBeLessThan(0.17);
+});
+
+test("a spiral of imaging offsets is drawn as a circle of its size", async () => {
+  const document = await renderImagingSky();
+  const select = document.getElementById("offset-variant-offsets");
+  change(select, "spiral");
+  change(document.getElementById("offset-variant-spiral-size"), "6");
+
+  const svg = figure(document, "On the sky").svg;
+  const scale = 84 / (165 * Math.SQRT2 * 1.05 + 1);
+  const circle = [...svg.querySelectorAll("circle.gpp-fig-axis")][0];
+  expect(Number(circle.getAttribute("r"))).toBeCloseTo(6 * scale, 5);
+  expect(svg.querySelectorAll(".gpp-sky-dot")).toHaveLength(1);
+});
+
+test("explicit imaging offsets are drawn as a dot each", async () => {
+  const document = await renderImagingSky();
+  change(document.getElementById("offset-variant-offsets"), "explicit");
+  const dots = () => figure(document, "On the sky").svg.querySelectorAll(".gpp-sky-dot");
+  const before = dots().length;
+  const add = [...document.getElementById("offset-variant-explicit-block").querySelectorAll("button")]
+    .find((button) => button.textContent.includes("Add"));
+  add.click();
+  await new Promise((resolve) => setTimeout(resolve));
+
+  expect(dots()).toHaveLength(before + 1);
+});
+
+test("the field of a ToO is faint while its angle is left to when it is observed", async () => {
+  const window = buildWindow();
+  window.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+  const model = new (window.eval("GPPModel"))({ api: { get: async () => ENUMS } });
+  await model.fetchEnums();
+  const { observation, fieldOptions } = model.buildConfigurationObservation(
+    imagingConfiguration(),
+    { spectroscopy: [], imaging: [] },
+  );
+  new (window.eval("ObservationForm"))(window.document.getElementById("form"), {
+    observation,
+    mode: "too",
+    fieldOptions: { ...model.enumFieldOptions(), ...fieldOptions },
+  });
+  const sky = figure(window.document, "On the sky");
+
+  expect(sky.svg.querySelector(".gpp-sky-gap").classList.contains("gpp-sky-free")).toBe(true);
+  expect(sky.note).toBe("The angle is set when observing.");
 });
 
 test("the sky is drawn over the target's image, from the survey Aladin shows", async () => {

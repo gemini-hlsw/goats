@@ -1677,6 +1677,16 @@ main:has(.status-table) {
   opacity: 0.2;
 }
 
+/* The gaps between the CCDs of the imaging field. */
+.gpp-sky-gap {
+  fill: var(--bs-warning);
+  opacity: 0.55;
+}
+
+.gpp-sky-gap.gpp-sky-free {
+  opacity: 0.25;
+}
+
 .gpp-sky-dot {
   fill: var(--bs-body-color);
   stroke: var(--bs-body-bg);
@@ -1686,7 +1696,7 @@ main:has(.status-table) {
 /* Over the image, which is dark in either theme: light lines, outlined so
    they show on a bright galaxy too, and rings that leave the target in view. */
 .gpp-sky-on-photo .gpp-fig-svg {
-  filter: drop-shadow(0 0 1px #000);
+  filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000);
 }
 
 .gpp-sky-on-photo .gpp-fig-text {
@@ -1698,12 +1708,25 @@ main:has(.status-table) {
   stroke: #fff;
 }
 
+/* The imaging field's edge. */
+.gpp-sky-on-photo .gpp-sky-field {
+  stroke-width: 1.5;
+}
+
 .gpp-sky-on-photo .gpp-sky-slit {
   opacity: 0.3;
 }
 
 .gpp-sky-on-photo .gpp-sky-slit.gpp-sky-free {
   opacity: 0.15;
+}
+
+.gpp-sky-on-photo .gpp-sky-gap {
+  opacity: 0.9;
+}
+
+.gpp-sky-on-photo .gpp-sky-gap.gpp-sky-free {
+  opacity: 0.5;
 }
 
 .gpp-sky-on-photo .gpp-sky-dot {
