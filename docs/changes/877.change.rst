@@ -1,0 +1,1 @@
+Checked access to the Analyze viewer the same way as the rest of GOATS
