@@ -69,6 +69,11 @@ APERTURE_EXTENSION = "APERTURE"
 #: Private ``meta`` key (hidden by jdaviz's Metadata plugin) with aperture 1's trace.
 APERTURE_META_KEY = "_dragons_aperture"
 
+#: Processor used when ``DATA_PROCESSORS`` has no ``"spectroscopy"`` entry.
+DEFAULT_SPECTROSCOPY_PROCESSOR = (
+    "tom_dataproducts.processors.spectroscopy_processor.SpectroscopyProcessor"
+)
+
 #: User-facing message when a file cannot be loaded as a spectrum (1D or 2D).
 UNSUPPORTED_MESSAGE = (
     "Could not load {name} as a spectrum. It may not be spectroscopic data "
@@ -199,12 +204,13 @@ def _query_param(search: str | None, name: str) -> str | None:
 
 
 def _read_processor_spectra(dataproduct: Any) -> list:
-    """Reduce a DataProduct to 1D spectra via TOM's ``SpectroscopyProcessor``.
+    """Reduce a DataProduct to 1D spectra with the configured spectroscopy processor.
 
-    This is the same pipeline the "Plot" button uses (``fits.getdata`` + slicing
-    2D/multi-row data down to 1D + the facility flux constant), so any spectrum
-    that can be plotted can also be analyzed. The serialized output is rebuilt
-    into ``specutils.Spectrum`` objects with ``SpectrumSerializer.deserialize``.
+    The class is the one in ``settings.DATA_PROCESSORS["spectroscopy"]`` (the one
+    the "Plot" button runs), falling back to TOM's ``SpectroscopyProcessor``. Only
+    ``process_data`` is called, so nothing is written to the database. The
+    serialized output is rebuilt into ``specutils.Spectrum`` objects with
+    ``SpectrumSerializer.deserialize``.
 
     Parameters
     ----------
@@ -217,14 +223,16 @@ def _read_processor_spectra(dataproduct: Any) -> list:
         One spectrum per serialized result (usually a single element).
     """
     # Imported lazily so this module stays importable without Django configured.
+    from django.conf import settings  # noqa: PLC0415
+    from django.utils.module_loading import import_string  # noqa: PLC0415
     from tom_dataproducts.processors.data_serializers import (  # noqa: PLC0415
         SpectrumSerializer,
     )
-    from tom_dataproducts.processors.spectroscopy_processor import (  # noqa: PLC0415
-        SpectroscopyProcessor,
-    )
 
-    results = SpectroscopyProcessor().process_data(dataproduct)
+    dotted_path = getattr(settings, "DATA_PROCESSORS", {}).get(
+        "spectroscopy", DEFAULT_SPECTROSCOPY_PROCESSOR
+    )
+    results = import_string(dotted_path)().process_data(dataproduct)
     serializer = SpectrumSerializer()
     return [serializer.deserialize(serialized) for _, serialized, _ in results]
 
@@ -235,7 +243,7 @@ def _resolve_spectra(
     """Resolve a DataProduct primary key to spectra (or a path) for jdaviz.
 
     Tries, in order: the DRAGONS ``SCI`` reader (keeps the real nm WCS), then
-    TOM's ``SpectroscopyProcessor`` (parity with the "Plot" button). If both
+    the configured spectroscopy processor (the one the "Plot" button uses). If both
     decline, the file path is returned so the caller can fall back to jdaviz's
     own loaders (which cover the many specutils formats: JWST, SDSS, ECSV, ...).
 
@@ -278,7 +286,7 @@ def _resolve_spectra(
     if dragons:
         return path, dragons, None
 
-    # Otherwise reduce to 1D the same way the "Plot" button does.
+    # Otherwise reduce to 1D with the configured spectroscopy processor.
     try:
         spectra = _read_processor_spectra(dataproduct)
     except Exception as exc:

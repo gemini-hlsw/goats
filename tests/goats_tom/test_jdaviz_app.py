@@ -8,11 +8,13 @@ tests.
 """
 
 import ast
+import io
 import types
 import warnings
 from pathlib import Path
 
 import astropy.units as u
+import factory
 import gwcs
 import numpy as np
 import pytest
@@ -22,10 +24,15 @@ from astropy.modeling import models
 from astropy.nddata import StdDevUncertainty
 from astropy.wcs import WCS
 from django.db import connections
+from django.test import override_settings
 from gwcs import coordinate_frames as cf
 from jdaviz.core.events import SnackbarMessage
 from jdaviz.utils import COMMENTCARD_KEY, PRIHDR_KEY
 from specutils import Spectrum
+from tom_dataproducts.models import ReducedDatum
+from tom_dataproducts.processors import (
+    spectroscopy_processor as tom_spectroscopy_processor,
+)
 
 from goats_tom import jdaviz_app
 from goats_tom.jdaviz_app import (
@@ -43,12 +50,15 @@ from goats_tom.jdaviz_app import (
     _dragons_hdu_to_spectrum,
     _query_param,
     _read_dragons_spectra,
+    _read_processor_spectra,
     _resolve_spectra,
     _spectra_are_2d,
     _widget,
     _with_display_spectral_axis,
 )
 from goats_tom.tests.factories import DataProductFactory
+
+GOATS_PROCESSOR = "goats_tom.processors.spectroscopy_processor.SpectroscopyProcessor"
 
 
 def _spectrum(ndim):
@@ -564,6 +574,68 @@ class TestReadDragonsSpectra:
             jdaviz_app, "_dragons_hdu_to_spectrum", lambda hdu, **kw: None
         )
         assert _read_dragons_spectra(path) is None
+
+
+class _FakeProcessor:
+    """Processor stand-in that records its calls and returns no results."""
+
+    calls: list = []
+
+    def process_data(self, dataproduct):
+        type(self).calls.append(dataproduct)
+        return []
+
+
+def _table_fits_bytes() -> bytes:
+    """FITS with an empty primary and a ``wavelength``/``flux`` table, no SCI."""
+    table = fits.BinTableHDU.from_columns(
+        [
+            fits.Column(
+                name="wavelength", format="D", array=np.linspace(5000, 6000, 8)
+            ),
+            fits.Column(name="flux", format="D", array=np.arange(8, dtype=float)),
+        ]
+    )
+    table.header["CUNIT1"] = "Angstrom"
+    buffer = io.BytesIO()
+    fits.HDUList([fits.PrimaryHDU(), table]).writeto(buffer)
+    return buffer.getvalue()
+
+
+class TestReadProcessorSpectra:
+    @pytest.mark.django_db
+    def test_uses_the_configured_processor(self):
+        _FakeProcessor.calls = []
+        dp = DataProductFactory()
+        with override_settings(
+            DATA_PROCESSORS={"spectroscopy": f"{__name__}._FakeProcessor"}
+        ):
+            assert _read_processor_spectra(dp) == []
+        assert _FakeProcessor.calls == [dp]
+
+    @pytest.mark.django_db
+    def test_falls_back_to_tom_processor_without_the_key(self, monkeypatch):
+        _FakeProcessor.calls = []
+        monkeypatch.setattr(
+            tom_spectroscopy_processor, "SpectroscopyProcessor", _FakeProcessor
+        )
+        dp = DataProductFactory()
+        with override_settings(DATA_PROCESSORS={}):
+            assert _read_processor_spectra(dp) == []
+        assert _FakeProcessor.calls == [dp]
+
+    @pytest.mark.django_db
+    def test_goats_processor_reads_a_table_without_sci(self):
+        dp = DataProductFactory(
+            data=factory.django.FileField(data=_table_fits_bytes(), filename="t.fits")
+        )
+        with override_settings(DATA_PROCESSORS={"spectroscopy": GOATS_PROCESSOR}):
+            path, spectra, error = _resolve_spectra(str(dp.pk))
+        assert error is None
+        assert len(spectra) == 1
+        assert spectra[0][1].flux.size == 8
+        # Analyze only reads: nothing may be persisted.
+        assert ReducedDatum.objects.count() == 0
 
 
 class TestResolveSpectra:
