@@ -687,31 +687,43 @@ class ObservationForm {
   }
 
   /**
-   * Draw, beside the position angle of a long slit observation, the slit on the
-   * sky over the target's image: north up and east left, as wide as the FPU and
-   * turned by the angle, with a ring where the target falls at each spatial
-   * offset. Redrawn as any of them changes.
+   * Draw, beside the position angle of a long slit or imaging observation, the
+   * sky over the target's image: north up and east left, turned by the angle.
+   * Long slit shows its slit, as wide as the FPU, with a ring where the target
+   * falls at each spatial offset. Imaging shows its square field with the gaps
+   * between the CCDs, and its science offsets. Redrawn as any of them changes.
    * @param {?Object} observation
    * @private
    */
   #showSkyView(observation) {
     const modes = observation?.observingMode ?? {};
     const config = modes.gmosNorthLongSlit ?? modes.gmosSouthLongSlit;
+    const ccds = modes.gmosNorthImaging
+      ? Lookups.gmosNorthCcds
+      : modes.gmosSouthImaging
+        ? Lookups.gmosSouthCcds
+        : null;
+    const editor = config ? this.#spatialOffsetsEditor : ccds && this.#offsetVariantEditor;
     const angle = this.#form.querySelector("#posAngleConstraintAngleInput");
     // The position angle editor: its mode and angle, in a row of their own.
     const row = angle?.closest(".row");
     const holder = row?.parentElement?.parentElement;
-    if (!config || !this.#spatialOffsetsEditor || !holder) return;
+    if (!editor || !holder) return;
 
     // The mode above the angle on the left, the sky beside them.
     [...row.children].forEach((col) => col.classList.replace("col-md-6", "col-12"));
     angle.closest(".col-12")?.querySelector(".form-label")?.classList.add("d-none");
     holder.classList.replace("mt-3", "col-lg-6");
+    // The pair on a line of their own, whatever fields come before.
+    const pair = Utils.createElement("div", ["col-12"]);
+    const pairRow = Utils.createElement("div", ["row", "g-3"]);
     const { col, draw, note } = ObservationForm.#figure("On the sky", "col-lg-6");
     // Centred in the column, the label and the note on the image's edges.
     [...col.children].forEach((part) => part.classList.add("gpp-sky-part"));
     draw.classList.add("gpp-figure-sky");
-    holder.after(col);
+    holder.replaceWith(pair);
+    pairRow.append(holder, col);
+    pair.append(pairRow);
 
     // The target's image. Until it loads, or if it cannot, the slit is drawn on
     // a plain background.
@@ -736,27 +748,33 @@ class ObservationForm {
     let size = 200;
     const render = () => {
       size = Math.round(draw.clientWidth) || size;
-      const values = this.#spatialOffsetsEditor.getValues();
-      const offsets = values.toSky
-        ? values.toSky.map(({ offset }) => [offset.p.arcseconds, offset.q.arcseconds])
-        : values.alongSlit.map(({ q }) => [0, q.arcseconds]);
+      const values = editor.getValues();
+      const offsets = !config
+        ? []
+        : values.toSky
+          ? values.toSky.map(({ offset }) => [offset.p.arcseconds, offset.q.arcseconds])
+          : values.alongSlit.map(({ q }) => [0, q.arcseconds]);
       const c = size / 2;
-      const reach = Math.max(0, ...offsets.flat().map(Math.abs));
-      // The field fits the offsets closely, so the target keeps its size.
+      // The slit's field fits the offsets closely, so the target keeps its size;
+      // imaging's holds its whole square, turned to any angle.
+      const reach = config
+        ? Math.max(0, ...offsets.flat().map(Math.abs))
+        : (Lookups.gmosImagingFieldSize / 2) * Math.SQRT2;
       const scale = (c - 16) / Math.max(10, reach * 1.05 + 1);
       // Average parallactic and unbounded leave the angle to when it is observed.
       const known = !angle.closest(".d-none");
       const pa = known ? Number(angle.value) || 0 : 0;
-      const slit = Math.max(2, widthOf(fpu?.value || config.fpu) * scale);
       const bar = [1, 2, 5, 10, 20, 30, 60].find((s) => s * scale >= 28) ?? 60;
-      const rings = offsets
-        .map(([p, q]) => `<circle class="gpp-sky-dot" cx="${c + p * scale}" cy="${c - q * scale}" r="3.5"></circle>`)
-        .join("");
+      const shapes = config
+        ? ObservationForm.#slitShapes(
+            Math.max(2, widthOf(fpu?.value || config.fpu) * scale),
+            offsets,
+            { c, scale, size, known },
+          )
+        : ObservationForm.#imagingShapes(values, ccds, { c, scale, known });
       overlay.innerHTML =
-        `<svg class="gpp-fig-svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="The slit on the sky">` +
-        `<g transform="rotate(${-pa} ${c} ${c})">` +
-        `<rect class="gpp-sky-slit${known ? "" : " gpp-sky-free"}" x="${c - slit / 2}" y="${-size}" width="${slit}" height="${3 * size}"></rect>` +
-        `${rings}</g>` +
+        `<svg class="gpp-fig-svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="${config ? "The slit" : "The field of view"} on the sky">` +
+        `<g transform="rotate(${-pa} ${c} ${c})">${shapes}</g>` +
         `<path class="gpp-fig-axis" d="M${size - 20} ${size - 14}v-22M${size - 20} ${size - 14}h-22"></path>` +
         `<text class="gpp-fig-text" x="${size - 20}" y="${size - 40}" text-anchor="middle">N</text>` +
         `<text class="gpp-fig-text" x="${size - 46}" y="${size - 10}" text-anchor="end">E</text>` +
@@ -786,6 +804,82 @@ class ObservationForm {
       ).observe(draw);
     }
     render();
+  }
+
+  /**
+   * The slit and a ring at each of its offsets, in the instrument's frame.
+   * @param {number} slit - The slit's width, in pixels.
+   * @param {!Array<!Array<number>>} offsets - Each `[p, q]`, in arcseconds.
+   * @param {{c: number, scale: number, size: number, known: boolean}} view -
+   *     The centre, pixels per arcsecond, size and whether the angle is known.
+   * @returns {string} SVG.
+   * @private
+   */
+  static #slitShapes(slit, offsets, { c, scale, size, known }) {
+    const rings = offsets
+      .map(([p, q]) => `<circle class="gpp-sky-dot" cx="${c + p * scale}" cy="${c - q * scale}" r="3.5"></circle>`)
+      .join("");
+    return `<rect class="gpp-sky-slit${known ? "" : " gpp-sky-free"}" x="${c - slit / 2}" y="${-size}" width="${slit}" height="${3 * size}"></rect>${rings}`;
+  }
+
+  /**
+   * The imaging field with the gaps between its CCDs, and the science offsets
+   * of its variant: a dot at each, a circle for a spiral or random size, a
+   * rectangle for a uniform grid. The sky offsets are not drawn.
+   * @param {!Object} values - The offset variant editor's values, its
+   *     generators as GPP's enums.
+   * @param {{chip: number, gap: number, pixelScale: number}} ccds
+   * @param {{c: number, scale: number, known: boolean}} view - The centre, pixels
+   *     per arcsecond and whether the angle is known.
+   * @returns {string} SVG.
+   * @private
+   */
+  static #imagingShapes(values, ccds, { c, scale, known }) {
+    const field = Lookups.gmosImagingFieldSize;
+    const half = field / 2;
+    const gap = ccds.gap * ccds.pixelScale;
+    const edge = (ccds.chip * ccds.pixelScale) / 2;
+    const x = (p) => c + p * scale;
+    const y = (q) => c - q * scale;
+    // At least 2 px, or a gap of a few arcseconds is lost at this scale.
+    const width = Math.max(2, gap * scale);
+    // The gaps run along q, either side of the middle CCD.
+    const gaps = [-edge - gap, edge]
+      .map((p) => `<rect class="gpp-sky-gap${known ? "" : " gpp-sky-free"}" x="${x(p + gap / 2) - width / 2}" y="${y(half)}" width="${width}" height="${field * scale}"></rect>`)
+      .join("");
+    const dot = (p, q) => `<circle class="gpp-sky-dot" cx="${x(p)}" cy="${y(q)}" r="3.5"></circle>`;
+    const arcsec = (offset) => [offset?.p?.arcseconds, offset?.q?.arcseconds];
+    const finite = (...numbers) => numbers.every((n) => Number.isFinite(n));
+    // The base dot stands in when no offset is complete yet.
+    const dots = (list) => {
+      const done = list.map(arcsec).filter(([p, q]) => finite(p, q));
+      return done.length ? done.map(([p, q]) => dot(p, q)).join("") : dot(0, 0);
+    };
+    let marks = dot(0, 0);
+    if (values.preImagingOffsets) {
+      marks = dots(values.preImagingOffsets);
+    } else if (values.offsets === "ENUMERATED") {
+      marks = dots((values.explicitOffsets ?? []).map(({ offset }) => offset));
+    } else if (values.offsets === "UNIFORM") {
+      const [a, b] = [
+        [values.uniformCornerAP, values.uniformCornerAQ],
+        [values.uniformCornerBP, values.uniformCornerBQ],
+      ];
+      marks =
+        `<rect class="gpp-fig-axis" x="${x(Math.min(a[0], b[0]))}" y="${y(Math.max(a[1], b[1]))}" ` +
+        `width="${Math.abs(a[0] - b[0]) * scale}" height="${Math.abs(a[1] - b[1]) * scale}"></rect>`;
+    } else {
+      const radius =
+        values.offsets === "SPIRAL"
+          ? values.spiralSize
+          : values.offsets === "RANDOM"
+            ? values.randomSize
+            : 0;
+      if (radius > 0) {
+        marks += `<circle class="gpp-fig-axis" cx="${c}" cy="${c}" r="${radius * scale}"></circle>`;
+      }
+    }
+    return `<rect class="gpp-fig-axis gpp-sky-field" x="${x(-half)}" y="${y(half)}" width="${field * scale}" height="${field * scale}"></rect>${gaps}${marks}`;
   }
 
   /**
