@@ -77,7 +77,13 @@ DEFAULT_SPECTROSCOPY_PROCESSOR = (
 #: User-facing message when a file cannot be loaded as a spectrum (1D or 2D).
 UNSUPPORTED_MESSAGE = (
     "Could not load {name} as a spectrum. It may not be spectroscopic data "
-    "(e.g. a calibration frame, or a format jdaviz does not recognise)."
+    "(e.g. a calibration frame, or a format jdaviz does not recognize), or the "
+    "file may be damaged."
+)
+
+#: User-facing message for an unexpected failure opening a file (details are logged).
+OPEN_FAILED_MESSAGE = (
+    "Could not open this file in Analyze. Reload the page to try again."
 )
 
 #: Snackbar shown when a DRAGONS file has air wavelengths (``CTYPE1 = "AWAV"``).
@@ -481,7 +487,8 @@ def _read_dragons_spectra(path: Path) -> list | None:
 
     The actual ``fits.open`` call runs in :data:`_io_executor` under a
     :data:`_FITS_TIMEOUT` deadline so a stalled network mount or corrupt file
-    cannot hold a :data:`_executor` slot indefinitely.
+    cannot hold a :data:`_executor` slot indefinitely. Any error while reading
+    (not FITS, truncated, ...) is logged and treated as "not a DRAGONS file".
 
     Parameters
     ----------
@@ -495,7 +502,8 @@ def _read_dragons_spectra(path: Path) -> list | None:
         (the label carries the ``SCI`` version when there is more than one). Spectra
         may be 1D or 2D (see :func:`_build_specviz`). ``None`` if the file is not a
         DRAGONS ``SCI`` spectrum (a non-FITS file such as CSV, or a FITS without a
-        usable ``SCI`` extension), so the caller can fall back to the processor.
+        usable ``SCI`` extension, or an unreadable file), so the caller can fall back
+        to the processor.
     """
 
     def _fits_read() -> list | None:
@@ -527,8 +535,9 @@ def _read_dragons_spectra(path: Path) -> list | None:
                     label = f"{path.stem} [SCI,{hdu.ver}]" if multiple else path.stem
                     spectra.append((label, spectrum))
             return spectra or None
-        except OSError:
-            # Not a FITS file (e.g. CSV) -- fall back to the processor.
+        except Exception as exc:
+            # Not a FITS file (CSV) or a damaged one (truncated) -- fall back.
+            logger.info("DRAGONS reader skipped %s: %s", path.name, exc)
             return None
 
     try:
@@ -608,6 +617,30 @@ def _replace_failed_app(viz: Any) -> Any:
     """
     _forget_app(viz)
     return _create_app()
+
+
+def _build_viewer(path: Path, spectra: list | None) -> tuple[Any | None, str | None]:
+    """Run :func:`_build_specviz`, turning an unexpected failure into a message.
+
+    Parameters
+    ----------
+    path : Path
+        Path to the spectrum file.
+    spectra : list of tuple or None
+        ``(label, specutils.Spectrum)`` pairs, or ``None`` to use jdaviz's loaders.
+
+    Returns
+    -------
+    tuple
+        The ``(viz, load_error)`` pair from :func:`_build_specviz`, or
+        ``(None, OPEN_FAILED_MESSAGE)`` if building the viewer raised (the
+        traceback goes to the log).
+    """
+    try:
+        return _build_specviz(path, spectra)
+    except Exception:
+        logger.exception("Could not build the Analyze viewer for %s.", path.name)
+        return None, OPEN_FAILED_MESSAGE
 
 
 def _spectra_are_2d(spectra: list | None) -> bool:
@@ -823,12 +856,13 @@ def _resolve_spectra_timed(
 ) -> tuple[Path | None, list | None, str | None]:
     """Run :func:`_resolve_spectra` under a timeout, degrading to a message.
 
-    Two failure modes are turned into a user-facing message instead of a broken
-    render: the worker deadline expiring, and SQLite refusing the read because the
-    database is locked. The latter is not hypothetical -- GOATS stores its data on
-    SQLite, whose writers take a database-wide lock, so a background download or
-    reduction writing DataProducts can stall this read until the configured busy
-    timeout elapses and the driver raises.
+    Failures are turned into a user-facing message instead of a broken render: the
+    worker deadline expiring, SQLite refusing the read because the database is
+    locked, and any other error (logged with its traceback). The database case is
+    not hypothetical -- GOATS stores its data on SQLite, whose writers take a
+    database-wide lock, so a background download or reduction writing DataProducts
+    can stall this read until the configured busy timeout elapses and the driver
+    raises.
 
     Returns
     -------
@@ -853,6 +887,9 @@ def _resolve_spectra_timed(
             None,
             "The database is busy right now — please try again in a moment.",
         )
+    except Exception:
+        logger.exception("Could not resolve data product %r.", pk)
+        return None, None, OPEN_FAILED_MESSAGE
 
 
 @solara.component
@@ -886,8 +923,10 @@ def Page() -> None:
     def build_viewer() -> Callable[[], None] | None:
         if path is None:
             return None
-        viz, load_error = _build_specviz(path, spectra)
+        viz, load_error = _build_viewer(path, spectra)
         set_viz_state((viz, load_error))
+        if viz is None:
+            return None
         # Unmounting (closing the tab, or the kernel being culled) is the only
         # chance to prune jdaviz's registry -- see :func:`_forget_app`.
         return lambda: _forget_app(viz)
@@ -906,6 +945,8 @@ def Page() -> None:
             solara.Error(error)
         elif path is None:
             solara.Warning("No data product specified in the URL.")
+        elif viz is None and load_error is not None:
+            solara.Error(load_error)
         elif viz is None:
             # The effect that builds the viewer has not run yet (first render).
             solara.ProgressLinear(True)
