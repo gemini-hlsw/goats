@@ -41,6 +41,8 @@ from astropy.wcs import WCS
 from jdaviz.app import custom_components
 from jdaviz.core.events import SnackbarMessage
 from jdaviz.utils import PRIHDR_KEY, standardize_metadata
+from specreduce.extract import BoxcarExtract
+from specreduce.tracing import ArrayTrace
 from specutils import Spectrum
 
 from goats_tom.jdaviz_asgi import DATAPRODUCT_PARAM
@@ -64,8 +66,8 @@ WCS_EXTENSION = "WCS"
 #: FITS extension holding DRAGONS' extraction apertures (same EXTVER as its ``SCI``).
 APERTURE_EXTENSION = "APERTURE"
 
-#: Private ``meta`` key (hidden by jdaviz's Metadata plugin) with aperture 1's trace.
-APERTURE_META_KEY = "_dragons_aperture"
+#: Private ``meta`` key (hidden by jdaviz's Metadata plugin) with all aperture traces.
+APERTURES_META_KEY = "_dragons_apertures"
 
 #: Processor used when ``DATA_PROCESSORS`` has no ``"spectroscopy"`` entry.
 DEFAULT_SPECTROSCOPY_PROCESSOR = (
@@ -347,7 +349,7 @@ def _dragons_hdu_to_spectrum(
         The file's primary header, exposed under ``meta[PRIHDR_KEY]``.
     aperture_hdu : astropy.io.fits.BinTableHDU, optional
         The ``APERTURE`` table with the same ``EXTVER`` as ``hdu``; for a 2D ``SCI``
-        its aperture 1 is kept in ``meta[APERTURE_META_KEY]``.
+        all its apertures are kept in ``meta[APERTURES_META_KEY]``.
 
     Returns
     -------
@@ -370,9 +372,9 @@ def _dragons_hdu_to_spectrum(
             logger.info("Could not read FITS headers as metadata: %s", exc)
             kwargs.pop("meta", None)
         if flux.ndim == 2:
-            aperture = _dragons_aperture(aperture_hdu, primary_header)
-            if aperture is not None:
-                kwargs.setdefault("meta", {})[APERTURE_META_KEY] = aperture
+            apertures = _dragons_apertures(aperture_hdu, primary_header)
+            if apertures is not None:
+                kwargs.setdefault("meta", {})[APERTURES_META_KEY] = apertures
         variance = _companion_data(var_hdu, flux.shape, VARIANCE_EXTENSION)
         if variance is not None:
             with np.errstate(invalid="ignore"):
@@ -396,8 +398,10 @@ def _dragons_hdu_to_spectrum(
         return None
 
 
-def _dragons_aperture(hdu: Any | None, primary_header: Any | None) -> dict | None:
-    """Return aperture 1 of a DRAGONS ``APERTURE`` table as a plain dict, or ``None``.
+def _dragons_apertures(
+    hdu: Any | None, primary_header: Any | None
+) -> list[dict] | None:
+    """Return every aperture of a DRAGONS ``APERTURE`` table as plain dicts.
 
     Parameters
     ----------
@@ -408,9 +412,10 @@ def _dragons_aperture(hdu: Any | None, primary_header: Any | None) -> dict | Non
 
     Returns
     -------
-    dict or None
-        ``degree``, ``coeffs``, ``domain``, ``lower``, ``upper`` and
-        ``sky_subtracted``; ``None`` if the table is missing or malformed.
+    list of dict or None
+        One dict per row, sorted by ``number``, with ``number``, ``degree``,
+        ``coeffs``, ``domain``, ``lower``, ``upper`` and ``sky_subtracted``;
+        ``None`` if the table is missing, empty or malformed.
     """
     if hdu is None or hdu.data is None:
         return None
@@ -420,18 +425,25 @@ def _dragons_aperture(hdu: Any | None, primary_header: Any | None) -> dict | Non
             (n for n in names if n.startswith("c") and n[1:].isdigit()),
             key=lambda n: int(n[1:]),
         )
-        row = hdu.data[hdu.data["number"] == 1][0]
         header = hdu.header
-        return {
-            "degree": len(coeff_names) - 1,
-            "coeffs": [float(row[n]) for n in coeff_names],
-            "domain": (float(header["DOMAIN_START"]), float(header["DOMAIN_END"])),
-            "lower": float(row["aper_lower"]),
-            "upper": float(row["aper_upper"]),
-            "sky_subtracted": primary_header is not None
-            and "SKYCORR" in primary_header,
-        }
-    except Exception as exc:  # noqa: BLE001 -- the aperture is optional.
+        domain = (float(header["DOMAIN_START"]), float(header["DOMAIN_END"]))
+        sky_subtracted = primary_header is not None and "SKYCORR" in primary_header
+        apertures = [
+            {
+                "number": int(row["number"]),
+                "degree": len(coeff_names) - 1,
+                "coeffs": [float(row[n]) for n in coeff_names],
+                "domain": domain,
+                "lower": float(row["aper_lower"]),
+                "upper": float(row["aper_upper"]),
+                "sky_subtracted": sky_subtracted,
+            }
+            for row in hdu.data
+        ]
+        if not apertures:
+            return None
+        return sorted(apertures, key=lambda aperture: aperture["number"])
+    except Exception as exc:  # noqa: BLE001 -- the apertures are optional.
         logger.info("Could not read the APERTURE extension: %s", exc)
         return None
 
@@ -683,41 +695,151 @@ def _with_display_spectral_axis(spectrum: Any) -> Any:
         return spectrum
 
 
-def _seed_dragons_extraction(viz: Any, label: str, aperture: dict) -> None:
-    """Re-extract a 2D spectrum's 1D with DRAGONS' aperture 1, replacing jdaviz's.
+def _dragons_trace_model(aperture: dict) -> Any:
+    """Return the Chebyshev model of ``aperture``'s trace, centred on the aperture.
+
+    Parameters
+    ----------
+    aperture : dict
+        Aperture parameters as stored under :data:`APERTURES_META_KEY`.
+
+    Returns
+    -------
+    astropy.modeling.Model
+        Maps a dispersion pixel to the trace's cross-dispersion position.
+    """
+    trace = models.Chebyshev1D(
+        aperture["degree"],
+        domain=aperture["domain"],
+        **{f"c{i}": c for i, c in enumerate(aperture["coeffs"])},
+    )
+    centre = (aperture["lower"] + aperture["upper"]) / 2
+    return trace + models.Const1D(centre)
+
+
+def _seed_extraction_plugin(viz: Any, label: str, aperture: dict) -> None:
+    """Set the "2D Spectral Extraction" plugin from a DRAGONS aperture.
 
     Parameters
     ----------
     viz : Any
         The jdaviz app with the 2D spectrum loaded as ``label``.
     label : str
-        Data label of the 2D spectrum (the 1D is ``f"{label} (auto-ext)"``).
+        Data label of the 2D spectrum.
     aperture : dict
-        Aperture parameters as stored under :data:`APERTURE_META_KEY`.
+        Aperture parameters as stored under :data:`APERTURES_META_KEY`.
     """
     plugin = viz.plugins["2D Spectral Extraction"]
     start, end = aperture["domain"]
-    trace = models.Chebyshev1D(
-        aperture["degree"],
-        domain=(start, end),
-        **{f"c{i}": c for i, c in enumerate(aperture["coeffs"])},
-    )
     width = aperture["upper"] - aperture["lower"]
-    centre = (aperture["lower"] + aperture["upper"]) / 2
     plugin.trace_dataset = label
     plugin.trace_type = "Chebyshev"
     plugin.trace_order = aperture["degree"]
-    plugin.trace_pixel = float(trace((start + end) / 2) + centre)
-    plugin.trace_window = int(np.ceil(width))
+    plugin.trace_pixel = float(_dragons_trace_model(aperture)((start + end) / 2))
+    # specreduce fits the trace within +/- window of the guess.
+    plugin.trace_window = max(1, int(np.ceil(width / 2)))
     plugin.ext_dataset = label if aperture["sky_subtracted"] else "From Plugin"
     plugin.ext_type = "Boxcar"
     plugin.ext_width = width
+
+
+def _replace_auto_extraction(viz: Any, label: str) -> None:
+    """Replace jdaviz's automatic 1D of ``label`` with the seeded plugin's extraction.
+
+    Parameters
+    ----------
+    viz : Any
+        The jdaviz app whose "2D Spectral Extraction" plugin was seeded.
+    label : str
+        Data label of the 2D spectrum (the 1D is ``f"{label} (auto-ext)"``).
+    """
+    plugin = viz.plugins["2D Spectral Extraction"]
     ext_label = f"{label} (auto-ext)"
     # The loader's auto-extraction is not tagged as the plugin's, so allow replacing it.
     results = plugin._obj.ext_add_results
     results.label_whitelist_overwrite = [*results.label_whitelist_overwrite, ext_label]
     plugin.ext_add_results.label = ext_label
     plugin.export_extract_spectrum(add_data=True)
+
+
+def _extract_dragons_aperture(spectrum: Any, aperture: dict) -> Any:
+    """Extract a 1D spectrum along a DRAGONS aperture with a boxcar.
+
+    Parameters
+    ----------
+    spectrum : specutils.Spectrum
+        The 2D spectrum as read from the file (dispersion axis last).
+    aperture : dict
+        Aperture parameters as stored under :data:`APERTURES_META_KEY`.
+
+    Returns
+    -------
+    specutils.Spectrum
+        The extracted 1D spectrum.
+    """
+    pixels = np.arange(spectrum.flux.shape[-1])
+    trace = ArrayTrace(spectrum, _dragons_trace_model(aperture)(pixels))
+    width = aperture["upper"] - aperture["lower"]
+    return BoxcarExtract(spectrum, trace, width=width).spectrum
+
+
+def _load_dragons_apertures(
+    viz: Any, label: str, spectrum: Any, apertures: list[dict]
+) -> None:
+    """Load a 2D spectrum's apertures as 1D spectra and seed the plugin.
+
+    A sky-subtracted file is loaded without jdaviz's automatic extraction and
+    each aperture is extracted with DRAGONS' own trace and width. Otherwise the
+    auto-extraction stays on and is replaced by the plugin's extraction of aperture
+    1, because only the plugin subtracts a background.
+
+    Parameters
+    ----------
+    viz : Any
+        The jdaviz app.
+    label : str
+        Data label of the 2D spectrum.
+    spectrum : specutils.Spectrum
+        The 2D spectrum as read from the file.
+    apertures : list of dict
+        Aperture parameters as stored under :data:`APERTURES_META_KEY`.
+    """
+    converted = _with_display_spectral_axis(spectrum)
+    sky_subtracted = apertures[0]["sky_subtracted"]
+    first = next((a for a in apertures if a["number"] == 1), None)
+    if sky_subtracted:
+        viz.load(converted, format=FORMAT_2D, data_label=label, auto_extract=False)
+        meta = {
+            k: v for k, v in (spectrum.meta or {}).items() if k != APERTURES_META_KEY
+        }
+        for aperture in apertures:
+            number = aperture["number"]
+            try:
+                extracted = _with_display_spectral_axis(
+                    _extract_dragons_aperture(spectrum, aperture)
+                )
+                extracted.meta = dict(meta)
+                viz.load(
+                    extracted,
+                    format=FORMAT_1D,
+                    data_label=f"{label} (aperture {number})",
+                )
+            except Exception as exc:  # noqa: BLE001 -- the other apertures still load.
+                logger.info(
+                    "Could not extract aperture %s of %s: %s", number, label, exc
+                )
+        seed = first or apertures[0]
+    else:
+        viz.load(converted, format=FORMAT_2D, data_label=label)
+        seed = first
+    if seed is None:
+        return
+    try:
+        _seed_extraction_plugin(viz, label, seed)
+        if not sky_subtracted:
+            _replace_auto_extraction(viz, label)
+    except Exception as exc:  # noqa: BLE001 -- keep jdaviz's auto-extraction.
+        logger.info("Could not seed the extraction for %s: %s", label, exc)
 
 
 def _finish_load(viz: Any, spectra: list | None) -> None:
@@ -753,7 +875,9 @@ def _build_specviz(path: Path, spectra: list | None) -> tuple[Any, str | None]:
     Routing:
 
     * 2D spectra (a DRAGONS rectified ``SCI`` image) are loaded as ``2D
-      Spectrum``, which shows the 2D frame and auto-extracts a 1D trace.
+      Spectrum``, which shows the 2D frame. With DRAGONS apertures, each one is
+      extracted as ``"<label> (aperture N)"`` (sky-subtracted files) or aperture 1
+      replaces jdaviz's auto-extracted 1D; otherwise jdaviz auto-extracts a 1D trace.
     * everything else is loaded as ``1D Spectrum``. If ``spectra`` is provided
       (from our DRAGONS/processor readers) those are loaded; otherwise jdaviz's
       own loaders are tried on ``path`` so any specutils format jdaviz supports
@@ -778,6 +902,12 @@ def _build_specviz(path: Path, spectra: list | None) -> tuple[Any, str | None]:
     if _spectra_are_2d(spectra):
         try:
             for label, spectrum in spectra:
+                apertures = (getattr(spectrum, "meta", None) or {}).get(
+                    APERTURES_META_KEY
+                )
+                if apertures and spectrum.flux.ndim == 2:
+                    _load_dragons_apertures(viz, label, spectrum, apertures)
+                    continue
                 converted = _with_display_spectral_axis(spectrum)
                 # A Spectrum matches both loaders, so the format is explicit.
                 fmt = FORMAT_2D if converted.flux.ndim == 2 else FORMAT_1D
@@ -785,14 +915,6 @@ def _build_specviz(path: Path, spectra: list | None) -> tuple[Any, str | None]:
         except Exception as exc:
             logger.info("Could not load %s as a 2D spectrum: %s", path.name, exc)
             return _replace_failed_app(viz), UNSUPPORTED_MESSAGE.format(name=path.name)
-        for label, spectrum in spectra:
-            aperture = (getattr(spectrum, "meta", None) or {}).get(APERTURE_META_KEY)
-            if aperture is None or spectrum.flux.ndim != 2:
-                continue
-            try:
-                _seed_dragons_extraction(viz, label, aperture)
-            except Exception as exc:  # noqa: BLE001 -- keep jdaviz's auto-extraction.
-                logger.info("Could not seed the extraction for %s: %s", label, exc)
         _finish_load(viz, spectra)
         return viz, None
 
